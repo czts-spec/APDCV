@@ -31,15 +31,17 @@
   * E712_GUI_v1_5_0.py — протокол Е7-12 (табл. 5/6 ТО 2.724.011): взяты
     ТОЛЬКО адресация прибора (UsbGpib V2, !addr, !autoid off, GET/DCL) и
     команды режима CG; логика и GUI того скрипта не используются.
-    У Е7-12 СОБСТВЕННЫЙ VISA-ресурс — отдельный USB-КОП адаптер UsbGpib V2
-    (VID 0x03EB, PID 0x2065), НЕ ресурс SMU B2910BL: два прибора = две
-    независимые VISA-сессии (КОП-адрес задаётся адаптеру командой !addr);
+    Е7-12 — САМОСТОЯТЕЛЬНЫЙ АВТОНОМНЫЙ ПРИБОР с цифровым портом управления
+    КОП (не карта и не модуль): у него СОБСТВЕННЫЙ VISA-ресурс — отдельный
+    USB-КОП адаптер UsbGpib V2 (VID 0x03EB, PID 0x2065), НЕ ресурс SMU
+    B2910BL: два прибора = две независимые VISA-сессии (КОП-адрес задаётся
+    адаптеру командой !addr);
   * B2900B-BL Series Programming Guide, Edition 1 — триггерная модель
     (:TRIG:SOUR TIM / :TRIG:TIM / :TRIG:COUN / :TRIG:TRAN:DEL / :TRIG:ACQ:DEL,
     :SOUR:VOLT:TRIG, :FETC:ARR:CURR?, *WAI и др.).
 
 Режимы:
-  python qscvHF_b2910bl712.py              GUI (tkinter), по умолчанию симуляция;
+  python qscvHF_b2910bl712.py              GUI (tkinter), по умолчанию офлайн-режим;
   python qscvHF_b2910bl712.py --demo DIR   офлайн-прогон: журналы CSV, метаданные, SCPI;
   python qscvHF_b2910bl712.py --demo DIR --mtype qs_hf   ... + квазистатическая с ВЧ
                                          (Е7-12, CG, 1 МГц): hf.csv (§11), acquisition
@@ -97,10 +99,11 @@
 
   ПРИБОРЫ И ТИП ИЗМЕРЕНИЯ (v1.6.0): конфигурации VISA ОБОИХ приборов
   находятся РЯДОМ — панель «Приборы и тип измерения» в секции «Измерение
-  (§7)»: слева B2910BL (SMU, режим симуляции/прибора), справа Е7-12 (RLC,
-  СОБСТВЕННЫЙ VISA-ресурс UsbGpib V2 + КОП-адрес + «Подключить»/«Отключить»
-  + тест ЗАП). ТИП ИЗМЕРЕНИЯ ЗАДАЁТСЯ ТАМ ЖЕ — 4 разновидности на двух
-  приборах, все данные в ТАБЛИЦЕ MEASUREMENT_TYPE_TABLE (v1.6.0):
+  (§7)»: слева B2910BL (SMU, режим офлайн/прибор), справа Е7-12 — автономный
+  RLC-метр с портом КОП (СОБСТВЕННЫЙ VISA-ресурс UsbGpib V2 + КОП-адрес +
+  «Подключить»/«Отключить» + тест ЗАП). ТИП ИЗМЕРЕНИЯ ЗАДАЁТСЯ ТАМ ЖЕ —
+  4 разновидности на двух приборах, все данные в ТАБЛИЦЕ
+  MEASUREMENT_TYPE_TABLE (v1.6.0):
   1) квазистатическая (только B2910BL; Е7-12 ОБЕСТОЧЕН вручную);
   2) квазистатическая с ВЧ — нойзшейпинг 1 МГц квазистатической методики
      (оба прибора, совмещённый опыт QS+HF, METHOD.pdf);
@@ -111,6 +114,19 @@
   нет и быть не может; «отключить 1 МГц» = СНЯТЬ ПИТАНИЕ Е7-12 (сетевым
   выключателем, руками). Поэтому тип без Е7-12 — это тип, где Е7-12
   обесточен вручную; типы «ВЧ …» — Е7-12 под питанием, несущая есть всегда.
+
+  ТЕРМИНОЛОГИЯ ПЕРВОИСТОЧНИКОВ И ПЕРЕНОС ТЕКСТА (v1.7.0):
+  * режим без прибора — ОФЛАЙН (offline), по первоисточникам
+    docs/foundation/ (qscv_final.py — «офлайн-анализатор»,
+    PHYSICAL_OBSERVER.md — «офлайн-наблюдатель-модель»): слово «симуляция»
+    убрано из интерфейса и текстов;
+  * Е7-12 — самостоятельный автономный прибор с цифровым портом управления
+    КОП (не карта, не модуль, не опция SMU) — во всех текстах;
+  * «правдоподобное число», «не выдумано», «истина» — заменены терминами
+    первоисточников: фиктивное значение (отказ), истинное значение
+    (метрология, Кун/Берглунд);
+  * перенос текста в интерфейсе — ПО СЛОВАМ по фактической ширине панели
+    (wrap_label): текст не обрезается, высота — по заполнению.
 
   ЗАЩИТА Е7-12 (ПРОБОЙ DUT) — ПРОГРАММНАЯ, ТОЛЬКО ПО ДАННЫМ SMU (v1.4.0):
   единственный датчик DC-утечки — B2910BL (Е7-12 утечку не видит в
@@ -125,19 +141,19 @@
   а производная не успокаивается: ускоренный возврат уровнями без
   измерений.
 
-Что скрипт НЕ делает (не выдумано):
+Что скрипт НЕ делает (границы области применения):
   * не содержит неподтверждённых SCPI-команд — только сверенные с
     Programming Guide / quasi_static_cv_B2910BL.md; autozero и измерительные
     фильтры задаются по SCPI Command Reference пользователем отдельно;
   * не гарантирует микросекундную синхронизацию Python/VISA-цикла — тайминг
     обеспечивается триггерной моделью прибора (методика §6);
-  * параметры шумовой модели (u_i, offset) — ВХОДНЫЕ ДАННЫЕ ДЛЯ СИМУЛЯЦИИ,
+  * параметры шумовой модели (u_i, offset) — ВХОДНЫЕ ДАННЫЕ ОФЛАЙН-РЕЖИМА,
     а не паспортные значения; для реальных измерений их задают из
     свидетельства о калибровке/фактического шума (§12).
 
   * не приравнивает Cp_HF и C_sec и не объявляет их разность зарядом ловушек
     (METHOD §9): совместное использование требует физической модели;
-  * QS-часть совмещённого опыта симулируется как идеальное 4-проводное
+  * QS-часть совмещённого опыта в офлайн-режиме — идеальное 4-проводное
     измерение на зажимах DUT; влияние 20 кОм — в реконструкции концов шага
     (V_DUT = V_S − R·I_bias, §11) и диагностике τ=R·C (§5).
 
@@ -159,7 +175,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 APP_TITLE = ("QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V (фемтофарады) "
              "+ ВЧ C-V (Е7-12) · единый документ опыта")
 
@@ -282,7 +298,8 @@ def fmt_scpi(x: float) -> str:
 #               конечна);
 #   nan       — из этого вытекает: nan у прибора БЫТЬ НЕ МОЖЕТ (не из чего
 #               возникнуть: деления на точный ноль и inf-inf здесь нет);
-#               появление nan — отказ ПО ИМЕНИ, не правдоподобная подстановка.
+#               появление nan — отказ с именем операции, а не подстановка
+#               фиктивного значения.
 #
 # Отказ — ответ, а не сбой (первый принцип ФIOS): несведённое действие
 # получает ОТКАЗ `Refusal`, называющий операнды и причину; ноль — состояние
@@ -300,7 +317,7 @@ class Refusal(Exception):
     """Отказ безопасной операции — ответ, а не сбой (адаптация Unresolved).
 
     Несёт имя действия и явные записи операндов: отказ обязан называть,
-    ЧТО не сведено. Никогда не подменяется правдоподобным числом."""
+    ЧТО не сведено. Никогда не подменяется фиктивным значением."""
 
     def __init__(self, op: str, left: str, right: str = "", hint: str = ""):
         self.op, self.left, self.right, self.hint = op, left, right, hint
@@ -432,7 +449,7 @@ def self_check_safeops(deep: bool = False) -> List[str]:
     теряется (±0 → ±eps); (3) ограничение: частное за максимумом шкалы
     сходится к максимуму с меткой OVERSCALE; (4) отказы по договору:
     nan-операнд и пустой ряд — Refusal с именем «nan»/«пустой», а не
-    правдоподобное число; (5) таблица шкал против констант приборов —
+    фиктивное значение; (5) таблица шкал против констант приборов —
     ВСТРЕЧНАЯ декларация (сверка с SYSTEM_V_LIMIT_V и МЗР диапазонов тока
     B2910BL ниже по файлу). Возвращает список находок; исключений не бросит.
     """
@@ -538,7 +555,7 @@ class InstrumentPassport:
     notes: str = ""  # кабели, экранирование, guard, положение образца
 
 
-# ------------------------------ Модель DUT (симуляция) ------------------------------
+# ------------------------------ Модель DUT (офлайн) ------------------------------
 # Пассивная линейная модель PHYSICAL_OBSERVER: параллельные ветви
 #   C0 (быстрая, Q_fast = C0·V) || G (утечка, i = G·V)
 #   || (R1 последовательно с C1): tau = R1·C1, x — напряжение на C1.
@@ -778,7 +795,7 @@ class MeasurementConfig:
     autozero: bool = True   # сверять по SCPI Reference
     outputFilter: bool = False
 
-    # Шумовая модель SMU (симуляция)
+    # Шумовая модель SMU (офлайн-режим)
     uIOffset_A: float = 2e-13
     uIGainRel: float = 0.0
     iOffset_A: float = 0.0
@@ -820,7 +837,8 @@ class FitInfo:
 
 @dataclass
 class TruthInfo:
-    """Только для симуляции: истинное разложение заряда перехода (§13: «истина»)."""
+    """Только для офлайн-режима: истинное значение разложения заряда
+    перехода (§13)."""
     qFast_C: float
     qBranch_C: List[float]
     qLeak_C: float
@@ -961,8 +979,9 @@ E712_FREQUENCY_HZ = 1_000_000.0  # частота тест-сигнала Е7-12
 class E712Config:
     """Паспорт Е7-12 — только адресация и режим CG (E712_GUI_v1_5_0.py).
 
-    У Е7-12 СОБСТВЕННЫЙ VISA-ресурс — отдельный USB-КОП адаптер UsbGpib V2
-    (VID 0x03EB, PID 0x2065), НЕ ресурс SMU B2910BL: два прибора = две
+    Е7-12 — самостоятельный автономный прибор с цифровым портом управления
+    КОП. У него СОБСТВЕННЫЙ VISA-ресурс — отдельный USB-КОП адаптер UsbGpib
+    V2 (VID 0x03EB, PID 0x2065), НЕ ресурс SMU B2910BL: два прибора = две
     независимые VISA-сессии. visaResource — строка ресурса (пусто =
     автопоиск адаптера по VID/PID); КОП-адрес 1..30 задаётся командой !addr.
 
@@ -980,7 +999,7 @@ class E712Config:
     timeBoundS_s: float = 0.05   # граница ошибки синхронизации (--time-bound-s)
     vacRms_V: float = 0.1        # действительное (или обоснованное) Vac на DUT
     rBias_ohm: float = 20000.0   # 20 кОм — DC-ветвь штатного входа (§2, §11)
-    # Шумовая модель Е7-12 (ВХОДНЫЕ ДАННЫЕ СИМУЛЯЦИИ, не паспорт):
+    # Шумовая модель Е7-12 (ВХОДНЫЕ ДАННЫЕ ОФЛАЙН-РЕЖИМА, не паспорт):
     uC_rel: float = 1e-4         # относительная неопределённость Cp
     uGAbs_S: float = 1e-10       # абсолютная неопределённость Gp, См
 
@@ -2545,7 +2564,7 @@ def pick_range(i_abs: float, cfg: MeasurementConfig) -> Tuple[float, bool]:
 
 
 def smu_noise_config(cfg: MeasurementConfig) -> Tuple[Callable[[float], float], float]:
-    """Шумовая модель SMU (симуляция): uI(i) = uIOffset_A + uIGainRel·|i|."""
+    """Шумовая модель SMU (офлайн-режим): uI(i) = uIOffset_A + uIGainRel·|i|."""
     return (lambda i_abs: cfg.uIOffset_A + cfg.uIGainRel * abs(i_abs)), cfg.iOffset_A
 
 
@@ -3070,7 +3089,7 @@ class MeasurementTypeRule:
     измерение тока (апертуры, протокол A/B, анализ); hf — ВЧ-измерение
     Е7-12 (CG, 1 МГц, нойзшейпинг или самостоятельное); smu_bias — B2910BL
     ведёт развёртку смещения. hwReady — аппаратный путь реализован (для
-    режима «Прибор»: остальное — только симуляция ВЧ-части)."""
+    режима «Прибор»: остальное — только офлайн-модель ВЧ-части)."""
     key: str
     label: str          # подпись радиокнопки в GUI
     short: str          # краткое имя для статусов/сообщений
@@ -4017,7 +4036,7 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                         progress: Optional[Callable[[str], bool]] = None,
                         e712: Optional[E712Config] = None,
                         mtype: Optional[str] = None) -> List[RunResult]:
-    """Выполнение последовательности (§7): циклы × направления × шаги (симуляция).
+    """Выполнение последовательности (§7): циклы × направления × шаги (офлайн-модель).
 
     progress(direction_label, ...) — необязательный колбэк после каждого шага;
     возврат False из колбэка немедленно останавливает последовательность
@@ -4173,7 +4192,7 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
             u_i_arr.append(u_i_rec)
             apertures.append(ApertureRecord(j + 1, win_a[j], win_b[j], i_meas, 0.0, u_i_rec, status))
 
-        # ---- Истина модели (§13: «истина» перехода) ----
+        # ---- Истинное значение модели (§13: разложение заряда перехода) ----
         q_fast_total = fast_charge(v_next, dut) - fast_charge(v_prev, dut)
         q_branch_total = [br.c_F * ((state_after.x[m] if m < len(state_after.x) else 0) -
                                     (state.x[m] if m < len(state.x) else 0))
@@ -4830,7 +4849,7 @@ def execute_verification(req: VerificationRequest) -> VerificationResult:
                           "обнаружены" if bad_status else "не обнаружены", not bad_status, ""),
         VerificationCheck("Восстановление известного заряда C·ΔV",
                           f"{error_rel_pct:.3e} %", pass_, ""),
-        VerificationCheck("Заряд в пропусках (истина)", format_coulombs(q_in_gaps), None,
+        VerificationCheck("Заряд в пропусках (истинное значение)", format_coulombs(q_in_gaps), None,
                           "если ≠ 0 — часть заряда не зарегистрирована"),
     ]
 
@@ -5780,13 +5799,13 @@ def ff_verification_request(c_F: float, dv_V: float, tolerance_pct: float) -> Ve
 
 # ============================== Бэкенд реального прибора (PyVISA, опционально) ==============================
 #
-# Тот же конвейер анализа, что и в симуляции: апертуры → analyse_step →
+# Тот же конвейер анализа, что и в офлайн-режиме: апертуры → analyse_step →
 # StepResult/RunResult → журнал §13. Тайминг обеспечивается триггерной моделью
 # прибора (:TRIG:SOUR TIM / :TRIG:COUN / :TRIG:ACQ:DEL / *WAI), Python/VISA-цикл
 # синхронизацию не гарантирует (методика §6).
 #
 # Используемые команды — только сверенные (см. заголовок генератора SCPI).
-# pyvisa импортируется ЛЕНИВО — скрипт работает и без него (симуляция/офлайн).
+# pyvisa импортируется ЛЕНИВО — скрипт работает и без него (офлайн-режим).
 
 class InstrumentError(Exception):
     pass
@@ -6402,8 +6421,9 @@ def e712_decode_measurement(data: bytes) -> Tuple[float, str]:
 class E712Driver:
     """Драйвер реального Е7-12 через адаптер UsbGpib V2 (pyvisa) — только CG.
 
-    У Е7-12 СОБСТВЕННЫЙ VISA-ресурс — отдельный USB-КОП адаптер UsbGpib V2
-    (VID 0x03EB, PID 0x2065), НЕ ресурс SMU B2910BL: два прибора = две
+    Е7-12 — самостоятельный автономный прибор с цифровым портом управления
+    КОП. У него СОБСТВЕННЫЙ VISA-ресурс — отдельный USB-КОП адаптер UsbGpib
+    V2 (VID 0x03EB, PID 0x2065), НЕ ресурс SMU B2910BL: два прибора = две
     независимые VISA-сессии. Порядок выбора ресурса при connect():
       1) аргумент resource (если задан);
       2) cfg.visaResource — собственный VISA-ресурс из паспорта ВЧ-опции;
@@ -6590,7 +6610,7 @@ def execute_hf_zero_hw(driver: E712Driver, e712: E712Config,
     UsbGpib V2 + КОП-адрес + режим CG уже установлены в connect); здесь —
     одно усреднённое измерение Cp‖Gp через measure_averaged() (n = averages
     запуск ЗАП, темп задаёт сам прибор). Структуры прогона — те же, что и в
-    симуляции (_execute_hf_zero), чтобы GUI и экспорт работали одинаково.
+    офлайн-модели (_execute_hf_zero), чтобы GUI и экспорт работали одинаково.
     Вызывается из рабочего потока (pyvisa-сессия Е7-12 однопоточная)."""
     if driver is None or not driver.connected:
         raise InstrumentError("Е7-12 не подключён: нажмите «Подключить» на панели "
@@ -6645,10 +6665,36 @@ COLOR_WARN = "#D97706"    # янтарный — предупреждение
 COLOR_FAIL = "#DC2626"    # красный — ошибка
 COLOR_INFO = "#52525B"    # нейтральный
 COLOR_REV = "#EA580C"     # оранжевый — обратный ход
-COLOR_TRUE = "#71717A"    # серый — «истина» модели
+COLOR_TRUE = "#71717A"    # серый — истинное значение модели (офлайн)
 
 FONT_MONO = ("Courier New", 9)
 FONT_SMALL = ("TkDefaultFont", 9)
+
+
+def wrap_label(parent, text: str = "", **kwargs):
+    """Метка с переносом текста ПО СЛОВАМ по фактической ширине (v1.7.0).
+
+    Фиксированный wraplength и обрезает текст: на полотне уже него
+    последняя часть строки исчезает за краем. Здесь перенос следит за
+    фактической шириной виджета (событие <Configure>): текст переносится
+    по словам при любой ширине окна, ничего не обрезается, а высота
+    метки растёт по заполнению — по числу строк, а не по константе.
+    Аргумент wraplength не принимается — фиксированный перенос и есть
+    причина обрезания. Укладывать метку fill="x" (pack) или
+    sticky="ew" (grid): ширину задаёт контейнер, а не сам текст.
+    """
+    from tkinter import ttk
+    kwargs.pop("wraplength", None)          # фиксированный перенос запрещён
+    kwargs.setdefault("justify", "left")   # перенос по словам — влево
+    lbl = ttk.Label(parent, text=text, wraplength=320, **kwargs)
+
+    def _refit(event, _lbl=lbl) -> None:
+        # фактическая ширина изменилась — перенос следует за ней
+        if event.width > 32:
+            _lbl.configure(wraplength=event.width)
+
+    lbl.bind("<Configure>", _refit)
+    return lbl
 
 
 def _tk() -> "object":
@@ -6750,11 +6796,16 @@ class LabeledNumRow:
 
 # ------------------------------ Бейджи ------------------------------
 
-def badge(parent, text: str, kind: str = "info") -> "ttk.Label":
-    """Цветной текстовый бейдж: ok | warn | fail | info | rev."""
+def badge(parent, text: str, kind: str = "info", wrap: bool = False) -> "ttk.Label":
+    """Цветной текстовый бейдж: ok | warn | fail | info | rev.
+
+    wrap=True — перенос по словам по фактической ширине (длинные
+    пояснения в вертикальной стопке; высота — по заполнению)."""
     from tkinter import ttk
     color = {"ok": COLOR_OK, "warn": COLOR_WARN, "fail": COLOR_FAIL,
              "info": COLOR_INFO, "rev": COLOR_REV, "true": COLOR_TRUE}.get(kind, COLOR_INFO)
+    if wrap:
+        return wrap_label(parent, text=text, foreground=color, font=("", 9, "bold"))
     lbl = ttk.Label(parent, text=text, foreground=color, font=("", 9, "bold"))
     return lbl
 
@@ -6763,7 +6814,8 @@ def flag_badges(parent, flags: List[str], wrap: bool = True) -> None:
     """Раскраска флагов шага: TAIL/GAPS/PRECONDITION — янтарным, остальное — красным."""
     from tkinter import ttk
     if not flags:
-        badge(parent, "OK — проверенные допущения всё равно требуются (§9)", "ok").pack(anchor="w")
+        badge(parent, "OK — проверенные допущения всё равно требуются (§9)", "ok",
+              wrap=True).pack(fill="x")
         return
     frame = ttk.Frame(parent)
     frame.pack(anchor="w", fill="x")
@@ -6774,7 +6826,7 @@ def flag_badges(parent, flags: List[str], wrap: bool = True) -> None:
     for i, f in enumerate(flags):
         kind = "warn" if f in amber else "fail"
         badge(frame, f"• {f}" + (f" — {FLAG_DESCRIPTIONS[f]}" if f in FLAG_DESCRIPTIONS else ""),
-              kind).pack(anchor="w")
+              kind, wrap=True).pack(fill="x")
 
 
 # ------------------------------ Таблица ------------------------------
@@ -7589,9 +7641,9 @@ class EquipmentTab:
         # --- Контрольные команды ---
         cmds = ttk.LabelFrame(canvas_wrap, text="Контрольные команды", padding=8)
         cmds.pack(fill="x", pady=6)
-        ttk.Label(cmds, text="*IDN? — идентификация; *TST? — самотест (прибор занят на время теста); "
-                             "*CAL? — self-cal (длительная операция; после 60 мин прогрева).",
-                  foreground=COLOR_INFO, wraplength=640).pack(anchor="w")
+        wrap_label(cmds, text="*IDN? — идентификация; *TST? — самотест (прибор занят на время теста); "
+                              "*CAL? — self-cal (длительная операция; после 60 мин прогрева).",
+                   foreground=COLOR_INFO).pack(fill="x")
         row = ttk.Frame(cmds)
         row.pack(fill="x", pady=4)
         ttk.Button(row, text="Отправить *IDN?",
@@ -7606,9 +7658,9 @@ class EquipmentTab:
         # --- Предупреждение ---
         safety = ttk.LabelFrame(canvas_wrap, text="Безопасность", padding=8)
         safety.pack(fill="x", pady=6)
-        badge(safety, SAFETY_TEXT, "fail").pack(anchor="w")
-        ttk.Label(safety, text="Self-cal не заменяет сервисную (поверочную) калибровку.",
-                  foreground=COLOR_INFO).pack(anchor="w")
+        badge(safety, SAFETY_TEXT, "fail", wrap=True).pack(fill="x")
+        wrap_label(safety, text="Self-cal не заменяет сервисную (поверочную) калибровку.",
+                   foreground=COLOR_INFO).pack(fill="x")
 
     # ------------------------------ вспомогательные ------------------------------
 
@@ -7682,9 +7734,8 @@ class PassportTab:
         self._build(self.body)
         self._warnings = ttk.LabelFrame(outer, text="Проверка значений", padding=6)
         self._warnings.pack(fill="x", pady=(6, 0))
-        self._warn_text = ttk.Label(self._warnings, text="", foreground=COLOR_WARN,
-                                    wraplength=900, justify="left")
-        self._warn_text.pack(anchor="w")
+        self._warn_text = wrap_label(self._warnings, text="", foreground=COLOR_WARN)
+        self._warn_text.pack(fill="x")
         self.refresh_warnings()
 
     def _cfg(self) -> MeasurementConfig:
@@ -7801,7 +7852,7 @@ class PassportTab:
                     lambda: cfg.stopOnTailFail, self._set("stopOnTailFail"))
 
         # ----- Неопределённость и шум -----
-        u_card = ttk.LabelFrame(parent, text="Неопределённость (§12) и шумовая модель (симуляция)", padding=8)
+        u_card = ttk.LabelFrame(parent, text="Неопределённость (§12) и шумовая модель (офлайн)", padding=8)
         u_card.grid(row=3, column=0, sticky="nw", padx=(0, 6), pady=6)
         _bind_cfg_field(u_card, 0, "u(ток) общий, А", "А", lambda: cfg.uCurrentCommon_A,
                         self._set("uCurrentCommon_A"))
@@ -7816,10 +7867,10 @@ class PassportTab:
                         self._set("uIGainRel"))
         _bind_cfg_field(u_card, 6, "Offset прибора, А", "А", lambda: cfg.iOffset_A,
                         self._set("iOffset_A"))
-        ttk.Label(u_card, text="u_i и offset — параметры шумовой МОДЕЛИ для симуляции;\n"
-                               "для реальных измерений задаются из калибровки/фона (§12).",
-                  foreground=COLOR_INFO, justify="left").grid(row=7, column=0,
-                                                              columnspan=2, sticky="w")
+        wrap_label(u_card, text="u_i и offset — параметры шумовой МОДЕЛИ офлайн-режима; "
+                                "для реальных измерений задаются из калибровки/фона (§12).",
+                   foreground=COLOR_INFO).grid(row=7, column=0,
+                                               columnspan=2, sticky="ew")
         house = ttk.Frame(u_card)
         house.grid(row=8, column=0, columnspan=2, sticky="w")
         _bind_check(house, "Autozero", lambda: cfg.autozero,
@@ -7830,7 +7881,7 @@ class PassportTab:
             row=9, column=0, columnspan=2, sticky="w")
 
         # ----- DUT -----
-        d_card = ttk.LabelFrame(parent, text="Модель DUT (симуляция/верификация)", padding=8)
+        d_card = ttk.LabelFrame(parent, text="Модель DUT (офлайн/верификация)", padding=8)
         d_card.grid(row=3, column=1, sticky="nw", padx=6, pady=6)
         import tkinter as tk
         self.dut_var = tk.StringVar(value=self.state.dut_label)
@@ -7838,9 +7889,8 @@ class PassportTab:
                           values=list(DUT_PRESETS.keys()), state="readonly", width=36)
         cb.grid(row=0, column=0, sticky="w")
         cb.bind("<<ComboboxSelected>>", lambda e: self._select_dut(self.dut_var.get()))
-        self.dut_info = ttk.Label(d_card, text="", foreground=COLOR_INFO,
-                                  wraplength=380, justify="left")
-        self.dut_info.grid(row=1, column=0, sticky="w", pady=4)
+        self.dut_info = wrap_label(d_card, text="", foreground=COLOR_INFO)
+        self.dut_info.grid(row=1, column=0, sticky="ew", pady=4)
         self._render_dut_info()
 
         # ----- Рампа и защита Е7-12 (v1.4.0) -----
@@ -8162,13 +8212,13 @@ class FfTab:
         notebook.add(outer, text=" Фемтофарады ")
         self._outer = outer
 
-        head = ttk.Label(outer, text=(
+        head = wrap_label(outer, text=(
             "Диапазон расширен до фемтофарад (1 фФ = 1e-15 Ф). Оценка осуществимости — по "
             "документированным параметрам B2910BL: минимальный диапазон измерения 10 нА с "
             "разрешением 10 фА (User's Guide, табл. 2-7), максимум ±210 В. Шум u_i — вход "
             "модели (по умолчанию 10 фА = разрешению диапазона); фактическое значение — из "
-            "калибровки/фона (§12)."), foreground=COLOR_INFO, wraplength=920, justify="left")
-        head.pack(anchor="w", pady=(0, 6))
+            "калибровки/фона (§12)."), foreground=COLOR_INFO)
+        head.pack(fill="x", pady=(0, 6))
 
         top = ttk.Frame(outer)
         top.pack(fill="x")
@@ -8213,16 +8263,15 @@ class FfTab:
         self.v_verdict.grid(row=0, column=0, columnspan=2, sticky="w")
         self.v_stats = ttk.Label(right, text="", justify="left", font=FONT_MONO)
         self.v_stats.grid(row=1, column=0, columnspan=2, sticky="w", pady=4)
-        self.v_notes = ttk.Label(right, text="", foreground=COLOR_WARN,
-                                 wraplength=430, justify="left")
-        self.v_notes.grid(row=2, column=0, columnspan=2, sticky="w")
-        ttk.Label(right, text=(
+        self.v_notes = wrap_label(right, text="", foreground=COLOR_WARN)
+        self.v_notes.grid(row=2, column=0, columnspan=2, sticky="ew")
+        wrap_label(right, text=(
             "Физическое ограничение метода: заряд шага фиксирован (C·ΔV), а шум заряда "
             "растёт как √T — удлинение шага не улучшает SNR; улучшают ΔV (до ±210 В) и "
             "снижение фона. Долговременная стабильность нуля, трибоэлектрика кабелей и "
             "утечка доминируют на шагах длиннее ~10 с — сверяйте с фактическим blank-фоном."),
-            foreground=COLOR_INFO, wraplength=430, justify="left").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
+            foreground=COLOR_INFO).grid(
+            row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
         actions = ttk.Frame(right)
         actions.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
@@ -8232,7 +8281,7 @@ class FfTab:
 
         # ----- Быстрая верификация на фФ-эталонах -----
         ver = ttk.LabelFrame(outer, text="Быстрая верификация §6 на фемтофарадных эталонах "
-                                         "(симуляция с шумом u_i = 10 фА)", padding=8)
+                                         "(офлайн-модель с шумом u_i = 10 фА)", padding=8)
         ver.pack(fill="x", pady=8)
         vf = ttk.Frame(ver)
         vf.pack(anchor="w")
@@ -8332,7 +8381,7 @@ class FfTab:
                   f"Q_ожид = {format_coulombs(res.qExpected_C)},  "
                   f"Q_восст = {format_coulombs(res.qRecovered_C)},  "
                   f"ошибка = {res.errorRelPct:+.1f} % (допуск ±{tol_pct:g} %),  "
-                  f"истина в пропусках = {format_coulombs(res.qInGaps_C)}"),
+                  f"истинное значение в пропусках = {format_coulombs(res.qInGaps_C)}"),
             foreground=color)
         self.state.verification = res
         self.app.status(f"Верификация фФ {format_farads(c_F)}: {mark} "
@@ -8401,11 +8450,11 @@ class VerificationTab:
                                                                             padx=(0, 6))
         ttk.Button(btns, text="Пресет «Начало пропущено» (acqDelay = 5·фронт + интервал)",
                    command=self._preset_missed_start).pack(side="left")
-        ttk.Label(left, text=(
+        wrap_label(left, text=(
             "До DUT: опыт на известных C и RC обязателен (§6). Python/VISA-цикл не "
             "гарантирует микросекундную синхронизацию — окна задаёт триггерная модель прибора."),
-            foreground=COLOR_INFO, wraplength=420, justify="left").grid(
-            row=14, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            foreground=COLOR_INFO).grid(
+            row=14, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
         self.res_verdict = ttk.Label(right, text="— проверка не выполнялась —",
                                      foreground=COLOR_INFO, font=("", 10, "bold"))
@@ -8477,8 +8526,8 @@ class VerificationTab:
         self.res_stats.configure(text=(
             f"Q_ожид = C·ΔV        = {format_coulombs(res.qExpected_C)}\n"
             f"Q_восст = Σ Ī_j·Δt_j = {format_coulombs(res.qRecovered_C)}\n"
-            f"истина в окнах       = {format_coulombs(res.qRegisteredTrue_C)}\n"
-            f"истина в пропусках   = {format_coulombs(res.qInGaps_C)}"))
+            f"истинное в окнах     = {format_coulombs(res.qRegisteredTrue_C)}\n"
+            f"истинное в пропусках = {format_coulombs(res.qInGaps_C)}"))
         rows = []
         tags = []
         for ch in res.checks:
@@ -8524,10 +8573,12 @@ class InstrumentsPanel:
     без Е7-12 помечает прибор «не участвует (обесточен вручную)», типы с
     Е7-12 — «требуется (под питанием)».
 
-    Слева — B2910BL (SMU): режим симуляции/прибора, VISA-ресурс,
-    «Подключить»/«Отключить» (сессия state.visa). Справа — Е7-12 (RLC,
-    1 МГц): СОБСТВЕННЫЙ VISA-ресурс UsbGpib V2 (НЕ ресурс SMU), КОП-адрес
-    1..30, «Подключить»/«Отключить» (сессия state.e712_driver, отдельная
+    Слева — B2910BL (SMU): режим офлайн/прибор, VISA-ресурс,
+    «Подключить»/«Отключить» (сессия state.visa). Справа — Е7-12:
+    самостоятельный автономный прибор с цифровым портом управления КОП
+    (не карта, не модуль, не опция SMU), несущая 1 МГц, режим CG,
+    СОБСТВЕННЫЙ VISA-ресурс UsbGpib V2 (НЕ ресурс SMU), КОП-адрес 1..30,
+    «Подключить»/«Отключить» (сессия state.e712_driver, отдельная
     VISA-сессия) и «Тест ЗАП» — одно усреднённое измерение CG (проверка
     связи: Cp‖Gp живым прибором)."""
 
@@ -8539,11 +8590,11 @@ class InstrumentsPanel:
         self.on_type_change = on_type_change
 
         # --- Тип измерения: 4 радиокнопки из ТАБЛИЦЫ (порядок = порядок строк) ---
-        type_card = ttk.LabelFrame(
+        type_panel = ttk.LabelFrame(
             parent, text="Тип измерения — 4 разновидности на двух приборах "
                          "(задаётся здесь, рядом с конфигурациями VISA)", padding=8)
-        type_card.pack(fill="x")
-        row = ttk.Frame(type_card)
+        type_panel.pack(fill="x")
+        row = ttk.Frame(type_panel)
         row.pack(fill="x")
         self.type_var = tk.StringVar(value=self.state.mtype)
         self.type_buttons: Dict[str, object] = {}
@@ -8553,56 +8604,56 @@ class InstrumentsPanel:
                 variable=self.type_var, command=self._type_selected)
             rb.pack(side="left", padx=(0, 10))
             self.type_buttons[key] = rb
-        self.type_note = ttk.Label(type_card, text="", foreground=COLOR_INFO,
-                                   wraplength=960, justify="left")
-        self.type_note.pack(anchor="w", pady=(2, 0))
+        self.type_note = wrap_label(type_panel, text="", foreground=COLOR_INFO)
+        self.type_note.pack(fill="x", pady=(2, 0))
 
         # --- Конфигурации VISA обоих приборов — РЯДОМ ---
-        cards = ttk.Frame(parent)
-        cards.pack(fill="x", pady=(6, 0))
-        cards.columnconfigure(0, weight=1, uniform="instr")
-        cards.columnconfigure(1, weight=1, uniform="instr")
+        panels = ttk.Frame(parent)
+        panels.pack(fill="x", pady=(6, 0))
+        panels.columnconfigure(0, weight=1, uniform="instr")
+        panels.columnconfigure(1, weight=1, uniform="instr")
 
-        # Карта слева: B2910BL (SMU).
-        smu_card = ttk.LabelFrame(
-            cards, text="B2910BL — SMU (квазистатический источник-измеритель)",
+        # Панель слева: B2910BL (SMU).
+        smu_panel = ttk.LabelFrame(
+            panels, text="B2910BL — SMU (квазистатический источник-измеритель)",
             padding=8)
-        smu_card.grid(row=0, column=0, sticky="new", padx=(0, 6))
-        self.mode_var = tk.StringVar(value="sim")
-        mode_row = ttk.Frame(smu_card)
+        smu_panel.grid(row=0, column=0, sticky="new", padx=(0, 6))
+        self.mode_var = tk.StringVar(value="offline")
+        mode_row = ttk.Frame(smu_panel)
         mode_row.pack(fill="x")
-        ttk.Radiobutton(mode_row, text="Симуляция (офлайн-модель DUT)",
-                        value="sim", variable=self.mode_var,
+        ttk.Radiobutton(mode_row, text="Офлайн (модель DUT)",
+                        value="offline", variable=self.mode_var,
                         command=self._mode_changed).pack(side="left")
         ttk.Radiobutton(mode_row, text="Прибор (PyVISA)",
                         value="hw", variable=self.mode_var,
                         command=self._mode_changed).pack(side="left", padx=(8, 0))
-        res_row = ttk.Frame(smu_card)
+        res_row = ttk.Frame(smu_panel)
         res_row.pack(fill="x", pady=(4, 0))
         ttk.Label(res_row, text="VISA-ресурс:").pack(side="left")
         self.res_var = tk.StringVar(value=self.state.smu_visa_resource)
-        ttk.Entry(res_row, textvariable=self.res_var, width=26).pack(side="left", padx=4)
+        ttk.Entry(res_row, textvariable=self.res_var, width=20).pack(side="left", padx=4)
         ttk.Button(res_row, text="Подключить",
                    command=self.smu_connect).pack(side="left", padx=2)
         ttk.Button(res_row, text="Отключить",
                    command=self.smu_disconnect).pack(side="left", padx=2)
-        self.idn_label = ttk.Label(smu_card, text="не подключён", foreground=COLOR_WARN)
-        self.idn_label.pack(anchor="w")
-        self.smu_need_label = ttk.Label(smu_card, text="", foreground=COLOR_INFO,
-                                        wraplength=430, justify="left")
-        self.smu_need_label.pack(anchor="w")
+        self.idn_label = wrap_label(smu_panel, text="не подключён", foreground=COLOR_WARN)
+        self.idn_label.pack(fill="x")
+        self.smu_need_label = wrap_label(smu_panel, text="", foreground=COLOR_INFO)
+        self.smu_need_label.pack(fill="x")
 
-        # Карта справа: Е7-12 (RLC, 1 МГц) — СОБСТВЕННЫЙ VISA-ресурс.
-        e712_card = ttk.LabelFrame(
-            cards, text="Е7-12 — RLC-метр (несущая 1 МГц, режим CG)", padding=8)
-        e712_card.grid(row=0, column=1, sticky="new", padx=(6, 0))
-        evisa_row = ttk.Frame(e712_card)
+        # Панель справа: Е7-12 — самостоятельный автономный прибор с портом
+        # управления КОП (RLC, 1 МГц) — СОБСТВЕННЫЙ VISA-ресурс.
+        e712_panel = ttk.LabelFrame(
+            panels, text="Е7-12 — автономный RLC-метр (порт КОП; несущая 1 МГц, "
+                         "режим CG)", padding=8)
+        e712_panel.grid(row=0, column=1, sticky="new", padx=(6, 0))
+        evisa_row = ttk.Frame(e712_panel)
         evisa_row.pack(fill="x")
         ttk.Label(evisa_row, text="VISA-ресурс (собств., UsbGpib V2):").pack(side="left")
         self.e712_res_var = tk.StringVar(value=self.state.e712.visaResource)
-        ttk.Entry(evisa_row, textvariable=self.e712_res_var, width=26).pack(
+        ttk.Entry(evisa_row, textvariable=self.e712_res_var, width=20).pack(
             side="left", padx=4)
-        addr_row = ttk.Frame(e712_card)
+        addr_row = ttk.Frame(e712_panel)
         addr_row.pack(fill="x", pady=(4, 0))
         ttk.Label(addr_row, text="КОП-адрес (1..30):").pack(side="left")
         self.e712_addr_var = tk.StringVar(value=str(self.state.e712.gpibAddr))
@@ -8611,7 +8662,7 @@ class InstrumentsPanel:
         self.e712_addr_entry.pack(side="left", padx=4)
         ttk.Label(addr_row, text="пусто VISA = автопоиск (VID 03EB, PID 2065)",
                   foreground=COLOR_INFO).pack(side="left", padx=(6, 0))
-        btn_row = ttk.Frame(e712_card)
+        btn_row = ttk.Frame(e712_panel)
         btn_row.pack(fill="x", pady=(4, 0))
         ttk.Button(btn_row, text="Подключить",
                    command=self.e712_connect).pack(side="left", padx=2)
@@ -8619,19 +8670,17 @@ class InstrumentsPanel:
                    command=self.e712_disconnect).pack(side="left", padx=2)
         ttk.Button(btn_row, text="Тест ЗАП (одно измерение CG)",
                    command=self.e712_test).pack(side="left", padx=2)
-        self.e712_status = ttk.Label(e712_card, text="не подключён", foreground=COLOR_WARN)
-        self.e712_status.pack(anchor="w")
-        self.e712_need_label = ttk.Label(e712_card, text="", foreground=COLOR_INFO,
-                                         wraplength=430, justify="left")
-        self.e712_need_label.pack(anchor="w")
-        ttk.Label(e712_card, text=(
+        self.e712_status = wrap_label(e712_panel, text="не подключён", foreground=COLOR_WARN)
+        self.e712_status.pack(fill="x")
+        self.e712_need_label = wrap_label(e712_panel, text="", foreground=COLOR_INFO)
+        self.e712_need_label.pack(fill="x")
+        wrap_label(e712_panel, text=(
             "1 МГц — неотключаемый аппаратный генератор: программного "
             "выключения НЕТ; «отключить 1 МГц» = снять питание Е7-12 "
             "(сетевым выключателем, вручную). Смещение от Е7-12 не "
             "используется никогда (байты 0x4_/0x5_/0x6_/0x7_ запрещены); "
             "смещение подаёт B2910BL через штатный вход (20 кОм, DC-ветвь)."),
-            foreground=COLOR_TRUE, wraplength=430, justify="left").pack(anchor="w",
-                                                                        pady=(3, 0))
+            foreground=COLOR_TRUE).pack(fill="x", pady=(3, 0))
         # Запись в паспорт (state) при изменении полей — панель ЕДИНСТВЕННЫЙ
         # редактор адресации Е7-12 (VISA + КОП-адрес; collect читает из state).
         self.e712_res_var.trace_add("write", lambda *_: self._store_e712_addr())
@@ -8826,19 +8875,19 @@ class HfSection:
         from tkinter import ttk
         self.settings_frame = ttk.Frame(parent)
 
-        head = ttk.Label(self.settings_frame, text=(
+        head = wrap_label(self.settings_frame, text=(
             "Типы с Е7-12 (таблица типов измерения): QS+HF — B2910BL задаёт "
-            "ступенчатое смещение и измерает QS-ток апертурами (протокол B), "
+            "ступенчатое смещение и измеряет QS-ток апертурами (протокол B), "
             "Е7-12 — проводимость на несущей 1 МГц (нойзшейпинг); ВЧ без "
             "смещения — одиночная точка при 0 В; ВЧ со смещением — рампу ведёт "
-            "B2910BL, Е7-12 измерает Cp‖Gp на каждом плато (QS-ток не измеряется). "
+            "B2910BL, Е7-12 измеряет Cp‖Gp на каждом плато (QS-ток не измеряется). "
             "СМЕЩЕНИЕ ОТ Е7-12 НИКОГДА НЕ ИСПОЛЬЗУЕТСЯ — смещение подаёт B2910BL "
             "через штатный вход Е7-12 (20 кОм в DC-ветви, не в тракте 1 МГц). "
             "Коррекция электрической длины фикстуры — штатная в Е7-12 (§10). "
             "ПОДКЛЮЧЕНИЕ (СОБСТВЕННЫЙ VISA-ресурс UsbGpib V2 + КОП-адрес) — на "
             "панели «Приборы и тип измерения», РЯДОМ с конфигурацией B2910BL."),
-            foreground=COLOR_INFO, wraplength=940, justify="left")
-        head.pack(anchor="w", pady=(0, 6))
+            foreground=COLOR_INFO)
+        head.pack(fill="x", pady=(0, 6))
 
         # --- Паспорт Е7-12: режим CG (адресация — на панели приборов) ---
         passp = ttk.LabelFrame(self.settings_frame, text="Паспорт Е7-12 (режим CG; "
@@ -8864,18 +8913,18 @@ class HfSection:
         self.f_vac.set(0.1)
         self.f_rb = self._row(pf, 3, 0, "R DC-ветви штатного входа", "Ом")
         self.f_rb.set(20000.0)
-        self.f_uc = self._row(pf, 3, 2, "u(Cp)/Cp — шум (сим.)", "")
+        self.f_uc = self._row(pf, 3, 2, "u(Cp)/Cp — шум (офлайн)", "")
         self.f_uc.set(1e-4)
-        self.f_ug = self._row(pf, 4, 0, "u(Gp) — шум (сим.)", "См")
+        self.f_ug = self._row(pf, 4, 0, "u(Gp) — шум (офлайн)", "См")
         self.f_ug.set(1e-10)
         for f in (self.f_avg, self.f_cycle, self.f_tbound,
                   self.f_vac, self.f_rb, self.f_uc, self.f_ug):
             f.on_change = self._refresh_diagnostics
         for var in (self.level_var, self.range_var):
             var.trace_add("write", lambda *_: self._refresh_diagnostics())
-        self.diag_label = ttk.Label(passp, text="", justify="left", font=FONT_MONO,
-                                    foreground=COLOR_TRUE)
-        self.diag_label.pack(anchor="w", pady=(6, 0))
+        self.diag_label = wrap_label(passp, text="", font=FONT_MONO,
+                                     foreground=COLOR_TRUE)
+        self.diag_label.pack(fill="x", pady=(6, 0))
 
     def build_results(self, parent):
         """Совместные кривые, записи и экспорт (видимость управляется вкладкой «Измерение»)."""
@@ -8896,11 +8945,11 @@ class HfSection:
         self.plot = InteractivePlotCanvas(curves, x_label="V_DUT, В", y_label="C, Ф",
                                height=230)
         self.plot.wrap.pack(fill="both", expand=True)
-        ttk.Label(curves, text=(
+        wrap_label(curves, text=(
             "C_sec — секущая Q-V в середине интервала (V_mid); Cp — параллельный эквивалент "
             "на 1 МГц на плато (V_after). Разность кривых — не заряд ловушек без модели "
             "соответствующей физической задачи (§9). Gp — активная составляющая (1 МГц)."),
-            foreground=COLOR_TRUE, wraplength=940, justify="left").pack(anchor="w")
+            foreground=COLOR_TRUE).pack(fill="x")
         self.gplot = InteractivePlotCanvas(curves, x_label="V_DUT, В", y_label="Gp, См",
                                 height=150)
         self.gplot.wrap.pack(fill="both", expand=True)
@@ -9156,7 +9205,7 @@ M_E = 9.109e-31   # кг
 
 
 class MeasurementTab:
-    """§7: запуск последовательности (симуляция или прибор), прогресс, воспроизведение."""
+    """§7: запуск последовательности (офлайн или прибор), прогресс, воспроизведение."""
 
     def __init__(self, notebook, app):
         import tkinter as tk
@@ -9198,7 +9247,7 @@ class MeasurementTab:
         # --- Приборы и тип измерения (v1.6.0): конфигурации VISA ОБОИХ
         #     приборов — РЯДОМ, тип задаётся ЗДЕСЬ (таблица типов) ---
         self.instruments = InstrumentsPanel(inner, app, on_type_change=self._type_changed)
-        self.mode_var = self.instruments.mode_var       # режим SMU (сим/прибор)
+        self.mode_var = self.instruments.mode_var       # режим SMU (офлайн/прибор)
         self.res_var = self.instruments.res_var         # VISA-ресурс B2910BL
         self.type_var = self.instruments.type_var       # тип измерения (таблица)
 
@@ -9211,8 +9260,8 @@ class MeasurementTab:
         # --- Сводка ---
         summ = ttk.LabelFrame(inner, text="Сводка паспорта программы", padding=8)
         summ.pack(fill="x", pady=6)
-        self.summary_label = ttk.Label(summ, text="", justify="left", font=FONT_MONO)
-        self.summary_label.pack(anchor="w")
+        self.summary_label = wrap_label(summ, text="", font=FONT_MONO)
+        self.summary_label.pack(fill="x")
 
         # --- Управление ---
         run_frame = ttk.Frame(inner)
@@ -9266,11 +9315,11 @@ class MeasurementTab:
         self.playing = False
         self.play_after_id = None
 
-        ttk.Label(inner, text=(
+        wrap_label(inner, text=(
             "§7: до и после развёртки — безопасное состояние (bias 0 В, :OUTP OFF, разряд DUT). "
             "Первый шаг ветви без отдельной подготовки — диагностический (§7.1). "
             "При сработавшем критерии остановки остальные шаги не выполняются (§7.3)."),
-            foreground=COLOR_INFO, wraplength=900, justify="left").pack(anchor="w", pady=(6, 0))
+            foreground=COLOR_INFO).pack(fill="x", pady=(6, 0))
 
         # --- Результаты ВЧ-опции (Е7-12): кривые, записи, экспорт ---
         self.hf_results_wrap = ttk.Frame(inner)
@@ -9348,7 +9397,7 @@ class MeasurementTab:
             + ramp_text + prot_text +
             f"\nCompliance {format_amps(cfg.iCompliance_A)} · диапазон "
             f"{'AUTO' if cfg.iRangeMode == 'auto' else format_amps(cfg.iRange_A)} · "
-            f"DUT (симуляция): {self.state.current_dut().label}"))
+            f"DUT (офлайн): {self.state.current_dut().label}"))
         self.hf_section.refresh()
 
     def _start(self) -> None:
@@ -9390,12 +9439,12 @@ class MeasurementTab:
             return
         if mode == "hw" and not rule.hwReady:
             # Таблица: аппаратный путь этого типа не реализован (hf-часть —
-            # только симуляция); подключение Е7-12 служит «Тесту ЗАП».
+            # только офлайн-модель); подключение Е7-12 служит «Тесту ЗАП».
             messagebox.showerror(
                 rule.label,
                 f"Аппаратный путь типа «{rule.label}» пока не реализован: ВЧ-часть "
-                "выполняется в симуляции (кнопка «Тест ЗАП» на панели приборов "
-                "работает с реальным Е7-12). Выберите режим «Симуляция».")
+                "выполняется офлайн (кнопка «Тест ЗАП» на панели приборов "
+                "работает с реальным Е7-12). Выберите режим «Офлайн».")
             return
         if rule.hf:
             self.state.e712 = e712
@@ -9444,7 +9493,7 @@ class MeasurementTab:
         self.worker.start()
         self._poll()
         self.app.status(f"Тип «{rule.label}» запущен (" +
-                        ("прибор" if mode == "hw" else "симуляция") + ")", "info")
+                        ("прибор" if mode == "hw" else "офлайн") + ")", "info")
 
     def _stop(self) -> None:
         self.stop_event.set()
@@ -9619,7 +9668,7 @@ class ResultsTab:
         ttk.Button(top, text="Экспорт: шаги CSV",
                    command=self._export_steps).pack(side="left", padx=10)
         self.show_true = tk.BooleanVar(value=True)
-        ttk.Checkbutton(top, text="показывать «истину» модели (симуляция)",
+        ttk.Checkbutton(top, text="показывать истинное значение модели (офлайн)",
                         variable=self.show_true,
                         command=self._render_run).pack(side="left")
         self.show_unusable = tk.BooleanVar(value=False)
@@ -9646,13 +9695,13 @@ class ResultsTab:
         prot_top.pack(fill="x")
         self.protection_badges = ttk.Frame(prot_top)
         self.protection_badges.pack(side="left")
-        self.protection_note = ttk.Label(
-            self.protection_card, foreground=COLOR_INFO, justify="left", wraplength=940,
+        self.protection_note = wrap_label(
+            self.protection_card, foreground=COLOR_INFO,
             text=("Установившаяся утечка L_k (оценка хвоста апертур) по шагам рампы; "
                   "сработавшие окна детектора (a_p > k·σ(a_p)) отмечены красным; "
                   "подтверждение подряд — однократный разворот рампы (не блокировка). "
                   "Окно детектора — причинное: только прошедшие шаги."))
-        self.protection_note.pack(anchor="w", pady=(2, 0))
+        self.protection_note.pack(fill="x", pady=(2, 0))
         self.protection_plot = InteractivePlotCanvas(
             self.protection_card, x_label="V середина шага, В", y_label="L_k, А",
             height=200, title="Утечка L_k и срабатывания окон детектора",
@@ -9687,9 +9736,8 @@ class ResultsTab:
         self.ap_plot.frame.pack(side="left", fill="both", expand=True)
         info = ttk.Frame(dtop)
         info.pack(side="left", fill="y", padx=(8, 0))
-        self.detail_label = ttk.Label(info, text="—", justify="left", font=FONT_MONO,
-                                      wraplength=420)
-        self.detail_label.pack(anchor="nw")
+        self.detail_label = wrap_label(info, text="—", font=FONT_MONO)
+        self.detail_label.pack(anchor="nw", fill="x")
         self.flags_frame = ttk.Frame(info)
         self.flags_frame.pack(anchor="nw", fill="x", pady=(6, 0))
 
@@ -9773,7 +9821,7 @@ class ResultsTab:
         if self.show_true.get():
             tr = [p for p in run.cvCurve if p.cSecTrue_F is not None]
             if tr:
-                self.cv_plot.add_series("истина модели",
+                self.cv_plot.add_series("истинное значение модели",
                                         [p.vMid_V for p in tr],
                                         [p.cSecTrue_F for p in tr],
                                         color=COLOR_TRUE, dash=(5, 4), legend=True)
@@ -9922,7 +9970,7 @@ class ResultsTab:
         if st.truth is not None:
             t = st.truth
             lines.append(
-                f"истина: Q_полный = {format_coulombs(t.qTotal_C)} (быстрая "
+                f"истинное значение: Q_полный = {format_coulombs(t.qTotal_C)} (быстрая "
                 f"{format_coulombs(t.qFast_C)}, ветви {[format_coulombs(q) for q in t.qBranch_C]}), "
                 f"в окнах {format_coulombs(t.qRegistered_C)}, в пропусках "
                 f"{format_coulombs(t.qInGaps_C)}; утечка {format_coulombs(t.qLeak_C)}")
@@ -10003,7 +10051,8 @@ class ScpiTab:
         mid.pack(fill="both", expand=True, pady=6)
         script_card = ttk.LabelFrame(mid, text="Скрипт", padding=4)
         script_card.pack(side="left", fill="both", expand=True, padx=(0, 6))
-        self.script_text = tk.Text(script_card, wrap="none", font=FONT_MONO, height=28)
+        self.script_text = tk.Text(script_card, wrap="none", font=FONT_MONO, height=28,
+                                   width=64)
         sbar = ttk.Scrollbar(script_card, orient="vertical", command=self.script_text.yview)
         self.script_text.configure(yscrollcommand=sbar.set)
         self.script_text.pack(side="left", fill="both", expand=True)
@@ -10011,13 +10060,12 @@ class ScpiTab:
         cmds_card = ttk.LabelFrame(mid, text="Справочник команд", padding=4)
         cmds_card.pack(side="left", fill="y")
         self.cmd_table = DataTable(cmds_card, [
-            ("cmd", "Команда", 260, "w"),
-            ("comment", "Назначение", 220, "w"),
+            ("cmd", "Команда", 230, "w"),
+            ("comment", "Назначение", 190, "w"),
         ], max_height=24)
         self.cmd_table.frame.pack(fill="both", expand=True)
-        self.notes_label = ttk.Label(outer, text="", foreground=COLOR_WARN,
-                                     wraplength=920, justify="left")
-        self.notes_label.pack(anchor="w")
+        self.notes_label = wrap_label(outer, text="", foreground=COLOR_WARN)
+        self.notes_label.pack(fill="x")
         self._generate()
 
     def _proto_label(self) -> str:
@@ -10092,9 +10140,9 @@ class AnalysisTab:
         self.file_label = ttk.Label(src, text="файл не выбран", foreground=COLOR_INFO)
         self.file_label.pack(side="left", padx=4)
         self.paste_text = tk.Text(outer, height=5, font=FONT_MONO, wrap="none")
-        header_lbl = ttk.Label(outer, text="Формат qscv_final: " + HEADER_QSCV_FINAL,
-                               foreground=COLOR_TRUE, font=FONT_MONO)
-        header_lbl.pack(anchor="w")
+        header_lbl = wrap_label(outer, text="Формат qscv_final: " + HEADER_QSCV_FINAL,
+                                foreground=COLOR_TRUE, font=FONT_MONO)
+        header_lbl.pack(fill="x")
         self.paste_text.pack(fill="x")
 
         # --- Опции ---
@@ -10117,15 +10165,15 @@ class AnalysisTab:
             row=11, column=1, sticky="w", pady=6)
         ttk.Button(opts, text="Экспорт: пары CSV", command=self._export_pairs).grid(
             row=11, column=2, sticky="w", pady=6)
-        self.err_label = ttk.Label(opts, text="", foreground=COLOR_FAIL, wraplength=700,
-                                   justify="left")
-        self.err_label.grid(row=12, column=0, columnspan=3, sticky="w")
+        self.err_label = wrap_label(opts, text="", foreground=COLOR_FAIL)
+        self.err_label.grid(row=12, column=0, columnspan=3, sticky="ew")
 
-        # --- Результаты ---
+        # --- Результаты: таблицы одна ПОД другой (полная ширина каждой —
+        #     ничего не обрезается по горизонтали; высота — по заполнению) ---
         res = ttk.Frame(outer)
         res.pack(fill="both", expand=True)
         steps_card = ttk.LabelFrame(res, text="Шаги", padding=4)
-        steps_card.pack(side="left", fill="both", expand=True, padx=(0, 6))
+        steps_card.pack(fill="x", padx=(0, 0), pady=(0, 6))
         self.steps_table = DataTable(steps_card, [
             ("run", "прогон", 130, "w"),
             ("dir", "ход", 70, "w"),
@@ -10138,10 +10186,10 @@ class AnalysisTab:
             ("usable", "пара", 50, "w"),
             ("flags", "флаги", 120, "w"),
         ], max_height=14)
-        self.steps_table.frame.pack(fill="both", expand=True)
+        self.steps_table.frame.pack(fill="x")
         pairs_card = ttk.LabelFrame(res, text="Пары прямой/обратный ход "
                                               "(интерполяция обратного к vMid прямого)", padding=4)
-        pairs_card.pack(side="left", fill="both", expand=True)
+        pairs_card.pack(fill="x")
         self.pairs_table = DataTable(pairs_card, [
             ("run", "прогон", 130, "w"),
             ("vmid", "V серед.", 70, "e"),
@@ -10149,13 +10197,12 @@ class AnalysisTab:
             ("cr", "C_обратный, Ф", 100, "e"),
             ("dc", "ΔC, Ф", 100, "e"),
         ], max_height=14)
-        self.pairs_table.frame.pack(fill="both", expand=True)
-        ttk.Label(outer, text=(
+        self.pairs_table.frame.pack(fill="x")
+        wrap_label(outer, text=(
             "Постоянная составляющая B подгонки НЕ интегрируется в хвосте до бесконечности; "
             "оставшийся хвост записывается, но не прибавляется. Прогоны с непрошедшими "
             "допусками в пары не включаются."),
-            foreground=COLOR_WARN, wraplength=920, justify="left").pack(anchor="w",
-                                                                        pady=(6, 0))
+            foreground=COLOR_WARN).pack(fill="x", pady=(6, 0))
 
     def _sel(self, parent, row, label, values, current):
         import tkinter as tk
@@ -10320,18 +10367,18 @@ class JournalTab:
                                                                                  padx=4)
         ttk.Button(top, text="Сохранить метаданные JSON",
                    command=self._save_meta).pack(side="left", padx=4)
-        ttk.Button(top, text="Импорт acquisition.csv → «Анализ»",
+        ttk.Button(top, text="Импорт CSV → «Анализ»",
                    command=self._import).pack(side="left", padx=4)
 
-        self.header_label = ttk.Label(outer, text=HEADER_METHODOLOGY, font=FONT_MONO,
-                                      foreground=COLOR_TRUE, wraplength=920)
-        self.header_label.pack(anchor="w", pady=(6, 2))
+        self.header_label = wrap_label(outer, text=HEADER_METHODOLOGY, font=FONT_MONO,
+                                       foreground=COLOR_TRUE)
+        self.header_label.pack(fill="x", pady=(6, 2))
         self.preview = LogBox(outer, height=20)
         self.preview.frame.pack(fill="both", expand=True)
-        ttk.Label(outer, text=(
+        wrap_label(outer, text=(
             "Одна строка = одна апертура. Настройки (диапазоны, NPLC/апертура, таймеры, "
             "autozero/фильтры, подготовка) сохраняются отдельно (метаданные JSON)."),
-            foreground=COLOR_INFO, wraplength=920).pack(anchor="w", pady=(4, 0))
+            foreground=COLOR_INFO).pack(fill="x", pady=(4, 0))
         self.refresh()
 
     def _selected_run(self) -> Optional[RunResult]:
@@ -10445,6 +10492,11 @@ class ReferenceTab:
          "keysight.com"),
         ("Keysight. Quasi-Static C–V Measurement (Application Note 5992-0436).",
          "keysight.com"),
+        ("Stampfer. Capacitance–Voltage Measurements — раздел диссертации (TU Wien, "
+         "Institut für Mikroelektronik): времена отклика дефектов и их влияние на C–V.",
+         "iue.tuwien.ac.at/phd/stampfer"),
+        ("Static Capacitance-Voltage Measurements (отчёт OSTI 2311448).",
+         "osti.gov/servlets/purl/2311448"),
         ("OpenStax. University Physics Vol. 2, §9.1 (электрический ток, скорость дрейфа).",
          "openstax.org"),
     ]
@@ -10479,23 +10531,22 @@ class ReferenceTab:
             ("V·I", "мощность"),
             ("Интеграл V dQ", "работа"),
         ])
-        ttk.Label(s2, text="Аналогия верна как язык обобщённых координат, а не как "
-                           "утверждение о буквальной механической пружине. CV²/2 — энергия "
-                           "идеальной линейной ёмкости, не кинетическая энергия носителей.",
-                  foreground=COLOR_INFO, wraplength=900, justify="left").pack(anchor="w")
+        wrap_label(s2, text="Аналогия верна как язык обобщённых координат, а не как "
+                            "утверждение о буквальной механической пружине. CV²/2 — энергия "
+                            "идеальной линейной ёмкости, не кинетическая энергия носителей.",
+                   foreground=COLOR_INFO).pack(fill="x")
 
         # --- §3 ---
         s3 = ttk.LabelFrame(canvas, text="§3. Теория квазистатической C–V", padding=8)
         s3.pack(fill="x", pady=3)
-        ttk.Label(s3, text=(
+        wrap_label(s3, text=(
             "C_qs(V) = dQ_eq/dV — производная равновесного заряда; измерение должно быть "
             "достаточно медленным, чтобы состояние успевало следовать за смещением.\n"
             "Метод Куна: C = I/(dV/dt) — при непрерывном линейном ramp.\n"
             "Ступенчатый sweep: C_sec,k = ΔQ_k/ΔV_DUT,k — секущая на середине интервала; "
-            "зависит от длительности окна наблюдения и подготовки."),
-                  wraplength=900, justify="left").pack(anchor="w")
+            "зависит от длительности окна наблюдения и подготовки.")).pack(fill="x")
         badge(s3, "Ступенчатый sweep SMU требует регистрировать заряд перехода, а не делить "
-                  "одиночный ток на ΔV/dwell.", "warn").pack(anchor="w", pady=2)
+                  "одиночный ток на ΔV/dwell.", "warn", wrap=True).pack(fill="x", pady=2)
 
         # --- §8 интерактивный ---
         s8 = ttk.LabelFrame(canvas, text="§8. Численный пример (интерактивный)", padding=8)
@@ -10515,11 +10566,11 @@ class ReferenceTab:
             side="left", padx=6)
         self.s8_result = ttk.Label(s8, text="", font=FONT_MONO, justify="left")
         self.s8_result.pack(anchor="w", pady=2)
-        ttk.Label(s8, text=(
+        wrap_label(s8, text=(
             "ΔV=0.01 В. Пять последовательных апертур по 1 мс дали после коррекции токи "
             "5, 3, 1.5, 0.4 и 0.1 нА. Зарегистрированный заряд: 10 пКл. Секущая: 1 нФ.\n"
             "Это полная ёмкость только если отсутствуют существенные пропущенное начало и хвост."),
-            foreground=COLOR_INFO, wraplength=900, justify="left").pack(anchor="w")
+            foreground=COLOR_INFO).pack(fill="x")
 
         # --- §10 интерактивный ---
         s10 = ttk.LabelFrame(canvas, text="§10. Энергия (интерактивный расчёт)", padding=8)
@@ -10535,13 +10586,13 @@ class ReferenceTab:
                    command=self._s10_preset).pack(side="left")
         self.s10_result = ttk.Label(s10, text="", font=FONT_MONO)
         self.s10_result.pack(anchor="w", pady=2)
-        ttk.Label(s10, text=(
+        wrap_label(s10, text=(
             "W_port = ∫ V·I dt — работа порта за переход.  U = ½·C·V² — энергия идеальной "
             "линейной ёмкости.  ΔU = ∫ V dQ — для нелинейной обратимой Q(V).\n"
             "Баланс: W_port = ΔU + Q_heat,out — при утечке, trapping и гистерезисе работа "
             "порта не равна автоматически изменению запасённой энергии.\n"
             "Произведение отдельных средних V и I в общем случае не равно среднему V·I."),
-            foreground=COLOR_INFO, wraplength=900, justify="left").pack(anchor="w")
+            foreground=COLOR_INFO).pack(fill="x")
 
         # --- §11 интерактивный ---
         s11 = ttk.LabelFrame(canvas, text="§11. Кинетическая энергия носителей "
@@ -10558,21 +10609,21 @@ class ReferenceTab:
                                                                           padx=6)
         self.s11_result = ttk.Label(s11, text="", font=FONT_MONO, justify="left")
         self.s11_result.pack(anchor="w", pady=2)
-        ttk.Label(s11, text="Константы: q = 1.602·10⁻¹⁹ Кл; m_e = 9.109·10⁻³¹ кг. "
-                            "Единицы ввода — см/см²/см⁻³, перевод в СИ автоматически.",
-                  foreground=COLOR_TRUE).pack(anchor="w")
+        wrap_label(s11, text="Константы: q = 1.602·10⁻¹⁹ Кл; m_e = 9.109·10⁻³¹ кг. "
+                             "Единицы ввода — см/см²/см⁻³, перевод в СИ автоматически.",
+                   foreground=COLOR_TRUE).pack(fill="x")
         badge(s11, "Ограничения модели (§11): B2910BL непосредственно не измеряет скорость "
                    "носителей. Подставлять весь ток SMU в эту формулу нельзя, если он "
                    "включает ток смещения, несколько типов носителей, неоднородные каналы и "
                    "обмен зарядом с ловушками. Ток зарядки MOS не доказывает проводниковый "
                    "перенос через оксид. Модельная энергия направленного движения — не полная "
-                   "тепловая энергия, не энергия поля и не V·I.", "fail").pack(
-            anchor="w", pady=2)
+                   "тепловая энергия, не энергия поля и не V·I.", "fail", wrap=True).pack(
+            fill="x", pady=2)
 
         # --- §9/§12 ---
         s912 = ttk.LabelFrame(canvas, text="§9. Хвост и §12. Неопределённость", padding=8)
         s912.pack(fill="x", pady=3)
-        ttk.Label(s912, text=(
+        wrap_label(s912, text=(
             "Критерий установления хвоста (§9): |B| + k·u(B) ≤ I_lim,  |S| + k·u(S) ≤ S_lim\n"
             "Аппроксимация последних N окон: i = B + S(t − t̄). При k=1.96 нормальная "
             "интерпретация лишь приближённая; это не доказательство исчезновения всех "
@@ -10580,15 +10631,14 @@ class ReferenceTab:
             "Неопределённость заряда (§12): u²(Q_obs) ≈ Σ [w_j²·u²(I_j−L_j) + "
             "(I_j−L_j)²·u²(w_j)],  w_j = b_j − a_j.\n"
             "Малый ток может иметь большой интеграл на длинном времени. Общие offset/gain-"
-            "члены не усредняются как независимый шум."),
-            wraplength=900, justify="left").pack(anchor="w")
+            "члены не усредняются как независимый шум.")).pack(fill="x")
 
         # --- §14 ---
         s14 = ttk.LabelFrame(canvas, text="§14. Библиография", padding=8)
         s14.pack(fill="x", pady=3)
         for i, (text, ref) in enumerate(self.BIBLIOGRAPHY, 1):
-            ttk.Label(s14, text=f"{i}. {text}  [{ref}]", wraplength=900,
-                      justify="left", foreground=COLOR_INFO).pack(anchor="w")
+            wrap_label(s14, text=f"{i}. {text}  [{ref}]",
+                       foreground=COLOR_INFO).pack(fill="x")
 
         # --- Границы применимости ---
         lim = ttk.LabelFrame(canvas, text="Границы применимости — что модель и анализ "
@@ -10602,7 +10652,7 @@ class ReferenceTab:
             "Для идентификации ловушек нужны эталонные RC, вариации подготовки/температуры "
             "и независимая электростатика.",
         ):
-            ttk.Label(lim, text="• " + line, wraplength=900, justify="left").pack(anchor="w")
+            wrap_label(lim, text="• " + line).pack(fill="x")
 
         self._s8_calc()
         self._s10_calc()
@@ -11025,22 +11075,23 @@ class App:
                   foreground=COLOR_INFO).pack(side="left")
         ttk.Label(title_box, text="   Единый документ опыта · Методика §1–14 · METHOD (QS+HF)",
                   foreground=COLOR_TRUE, font=FONT_SMALL).pack(side="left", padx=8)
-        self.busy_var = tk.StringVar(value="Режим симуляции (прибор не подключён)")
+        self.busy_var = tk.StringVar(value="Офлайн-режим (прибор не подключён)")
         self.busy_label = ttk.Label(header, textvariable=self.busy_var,
                                     foreground=COLOR_WARN, font=FONT_SMALL)
         self.busy_label.pack(side="right")
 
-        # Строка состояния (низ окна).
-        self.status_var = tk.StringVar(value="Готово. Режим по умолчанию — симуляция.")
-        self.status_label = ttk.Label(root, textvariable=self.status_var,
-                                      relief="sunken", anchor="w", padding=4)
+        # Строка состояния (низ окна): перенос по словам — длинные сообщения
+        # не обрезаются, высота растёт по заполнению.
+        self.status_var = tk.StringVar(value="Готово. Режим по умолчанию — офлайн.")
+        self.status_label = wrap_label(root, textvariable=self.status_var,
+                                       relief="sunken", anchor="w", padding=4)
         self.status_label.pack(side="bottom", fill="x")
 
         # Футер документа (модель/схема/протокол + DUT/рампа) — прижат к низу.
         self.footer_var = tk.StringVar(value="")
-        ttk.Label(root, textvariable=self.footer_var, relief="groove", anchor="w",
-                  padding=(8, 3), foreground=COLOR_INFO,
-                  font=FONT_MONO).pack(side="bottom", fill="x")
+        wrap_label(root, textvariable=self.footer_var, relief="groove", anchor="w",
+                   padding=(8, 3), foreground=COLOR_INFO,
+                   font=FONT_MONO).pack(side="bottom", fill="x")
 
         # ЕДИНЫЙ ДОКУМЕНТ (не вкладки): оглавление слева + прокручиваемые секции.
         self.doc = DocumentShell(root, self)
@@ -11080,7 +11131,7 @@ class App:
             pass
 
     def set_busy(self, busy: bool) -> None:
-        """Индикатор режима в шапке (порт page.tsx: busy/runs/simulation)."""
+        """Индикатор режима в шапке (порт page.tsx: busy/runs; офлайн-режим)."""
         if busy:
             self.busy_var.set("Выполняется…")
             self.busy_label.configure(foreground=COLOR_WARN)
@@ -11088,7 +11139,7 @@ class App:
             self.busy_var.set(f"Прогонов: {len(self.state.runs)}")
             self.busy_label.configure(foreground=COLOR_OK)
         else:
-            self.busy_var.set("Режим симуляции (прибор не подключён)")
+            self.busy_var.set("Офлайн-режим (прибор не подключён)")
             self.busy_label.configure(foreground=COLOR_WARN)
 
     def refresh_footer(self) -> None:
@@ -11256,7 +11307,7 @@ def run_demo(output: Path, dut_label: str = "demo_qscv",
     if rule.hf:
         validate_e712(e712)
 
-    print(f"QSCV(B2910BL)HFCV(Е7-12) v{APP_VERSION} — офлайн-прогон (симуляция)")
+    print(f"QSCV(B2910BL)HFCV(Е7-12) v{APP_VERSION} — офлайн-прогон")
     print(f"Тип измерения: {rule.label} [{rule.short}] — {rule.note}")
     print(f"DUT: {dut.label}")
     if rule.smu_bias:
@@ -11350,7 +11401,7 @@ def run_demo(output: Path, dut_label: str = "demo_qscv",
         stopped = f" ⛔ {STOP_REASON_RU.get(run.stopReason or '', run.stopReason)}" if run.stopped else ""
         print(f"  {run.label}: {len(run.steps)} шагов, пригодно {usable}{stopped}")
         for st in run.steps[:4]:
-            truth = f", истина {format_farads(st.truth.cSecTrue_F)}" if st.truth else ""
+            truth = f", истинное значение {format_farads(st.truth.cSecTrue_F)}" if st.truth else ""
             print(f"    шаг {st.step}: {st.vBefore_V:g}→{st.vAfter_V:g} В, "
                   f"C_sec = {format_farads(st.cSec_F)} ± {format_farads(st.uC_F)}{truth}, "
                   f"флаги: {';'.join(st.flags) if st.flags else 'OK'}")
