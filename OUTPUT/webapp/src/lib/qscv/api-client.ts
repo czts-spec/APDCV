@@ -6,6 +6,7 @@ import type {
   AnalyzeOptions,
   AnalyzeResult,
   AcquisitionRow,
+  E712Config,
   InstrumentPassport,
   JournalFormat,
   MeasurementConfig,
@@ -52,11 +53,13 @@ export const api = {
   // Верификация (§6)
   verify: (req: VerificationRequest) => post<VerificationResult>("/api/verify", req),
 
-  // Выполнение измерения (симуляция)
+  // Выполнение измерения (симуляция); e712 ≠ null — совмещённый опыт QS+HF
   runMeasurement: (body: {
     config: MeasurementConfig;
     dutLabel?: string;
     persist?: boolean;
+    e712?: E712Config | null;
+    seed?: number;
   }) => post<RunResult[]>("/api/run", body),
 
   // Сохранённые прогоны

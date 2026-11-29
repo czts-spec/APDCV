@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { executeMeasurement } from "@/lib/qscv/engine";
-import { DUT_PRESETS, type MeasurementConfig } from "@/lib/qscv/types";
+import { DUT_PRESETS, type E712Config, type MeasurementConfig } from "@/lib/qscv/types";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -11,17 +11,20 @@ export async function POST(req: NextRequest) {
   let dutLabel: string | undefined;
   let persist = true;
   let seed = 31;
+  let e712: E712Config | null | undefined;
   try {
     const body = (await req.json()) as {
       config: MeasurementConfig;
       dutLabel?: string;
       persist?: boolean;
       seed?: number;
+      e712?: E712Config | null; // совмещённый опыт QS+HF (Е7-12, ВЧ C–V)
     };
     cfg = body.config;
     dutLabel = body.dutLabel;
     persist = body.persist !== false;
     if (typeof body.seed === "number" && isFinite(body.seed)) seed = body.seed;
+    e712 = body.e712;
   } catch {
     return NextResponse.json({ error: "Некорректное тело запроса" }, { status: 400 });
   }
@@ -29,7 +32,7 @@ export async function POST(req: NextRequest) {
   let runs;
   try {
     const dut = (dutLabel && DUT_PRESETS[dutLabel]) || DUT_PRESETS.demo_qscv;
-    runs = executeMeasurement(cfg, dut, seed);
+    runs = executeMeasurement(cfg, dut, seed, e712 ?? null);
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 400 });
   }

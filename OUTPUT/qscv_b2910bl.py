@@ -22,6 +22,15 @@ pyvisa — опционально, только для реального при
                     НЕ используются — для малых токов задавать FIXED 10 нА/100 нА;
       Measurement Time = Aperture time + Overhead time; MANUAL speed — апертура
                     в секундах или NPLC.
+  * METHOD.pdf — одновременные QS C-V и HF C-V на MOS/MIS-структуре:
+    B2910BL задаёт смещение (через штатный вход Е7-12, 20 кОм в DC-ветви) и
+    измерает QS-ток; Е7-12 измерает комплексную проводимость на 1 МГц;
+    СМЕЩЕНИЕ ОТ Е7-12 НИКОГДА НЕ ИСПОЛЬЗУЕТСЯ (байты 0x48/0x40/0x5x/0x6x/0x7x
+    табл. 5 запрещены на уровне драйвера); коррекция электрической длины
+    фикстуры — штатная в Е7-12 (повторно не вычитается, §10);
+  * E712_GUI_v1_5_0.py — протокол Е7-12 (табл. 5/6 ТО 2.724.011): взяты
+    ТОЛЬКО адресация прибора (UsbGpib V2, !addr, !autoid off, GET/DCL) и
+    команды режима CG; логика и GUI того скрипта не используются;
   * B2900B-BL Series Programming Guide, Edition 1 — триггерная модель
     (:TRIG:SOUR TIM / :TRIG:TIM / :TRIG:COUN / :TRIG:TRAN:DEL / :TRIG:ACQ:DEL,
     :SOUR:VOLT:TRIG, :FETC:ARR:CURR?, *WAI и др.).
@@ -29,6 +38,9 @@ pyvisa — опционально, только для реального при
 Режимы:
   python qscv_b2910bl.py              GUI (tkinter), по умолчанию симуляция;
   python qscv_b2910bl.py --demo DIR   офлайн-прогон: журналы CSV, метаданные, SCPI;
+  python qscv_b2910bl.py --demo DIR --hf  ... + совмещённый опыт QS+HF (Е7-12, CG,
+                                         1 МГц): hf.csv (§11), acquisition с
+                                         --derive-voltage, КОП-журнал Е7-12;
   python qscv_b2910bl.py --help       справка.
 
 Что скрипт НЕ делает (не выдумано):
@@ -40,6 +52,12 @@ pyvisa — опционально, только для реального при
   * параметры шумовой модели (u_i, offset) — ВХОДНЫЕ ДАННЫЕ ДЛЯ СИМУЛЯЦИИ,
     а не паспортные значения; для реальных измерений их задают из
     свидетельства о калибровке/фактического шума (§12).
+
+  * не приравнивает Cp_HF и C_sec и не объявляет их разность зарядом ловушек
+    (METHOD §9): совместное использование требует физической модели;
+  * QS-часть совмещённого опыта симулируется как идеальное 4-проводное
+    измерение на зажимах DUT; влияние 20 кОм — в реконструкции концов шага
+    (V_DUT = V_S − R·I_bias, §11) и диагностике τ=R·C (§5).
 
 Все величины СИ: В, А, Кл (C), Ф, с, Ом, См, Дж.
 """
@@ -59,8 +77,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-APP_VERSION = "1.0.0"
-APP_TITLE = "QSCV B2910BL — квазистатическая C-V (фемтофарады)"
+APP_VERSION = "1.1.0"
+APP_TITLE = "QSCV B2910BL — квазистатическая C-V (фемтофарады) + ВЧ C-V (Е7-12)"
 
 # ============================== PRNG (порт smu.ts) ==============================
 
@@ -440,6 +458,14 @@ class StepResult:
     usableForPair: bool
     kuhn: Optional[KuhnInfo] = None
     truth: Optional[TruthInfo] = None
+    # Совмещённый опыт QS+HF (METHOD §11 --derive-voltage):
+    # vBefore/vAfter — реальные установившиеся напряжения DUT (V_S − R·I_bias)
+    vSourceBefore_V: Optional[float] = None
+    vSourceAfter_V: Optional[float] = None
+    iBiasBefore_A: Optional[float] = None
+    iBiasAfter_A: Optional[float] = None
+    rBias_ohm: Optional[float] = None
+    hf: Optional[List["HfRecord"]] = None
 
 
 @dataclass
@@ -449,6 +475,67 @@ class CvPoint:
     uC_F: float
     cSecTrue_F: Optional[float]
     direction: str
+    usable: bool
+
+
+# ------------------------------ Е7-12: ВЧ C-V (METHOD.pdf) ------------------------------
+
+E712_FREQUENCY_HZ = 1_000_000.0  # частота тест-сигнала Е7-12 (ТО п.2.1)
+
+
+@dataclass
+class E712Config:
+    """Паспорт Е7-12 — только адресация и режим CG (E712_GUI_v1_5_0.py).
+
+    Смещение от Е7-12 НИКОГДА не используется: байты групп 0x4_/0x5_/0x6_/0x7_
+    (вид смещения и его разряды) запрещены на уровне драйвера; смещение подаёт
+    B2910BL через штатный вход Е7-12 (METHOD §2, 20 кОм в DC-ветви).
+    Коррекция электрической длины фикстуры — штатная в Е7-12 (§10).
+    """
+    gpibAddr: int = 1            # КОП-адрес 1..30
+    level: str = "x0.1"          # x0.1 (0x10, 0.1 В) | x1 (0x14, 1.0 В)
+    range: object = "AUTO"       # "AUTO" (0x20) | 1..5 (0x2E…0x2A)
+    averages: int = 1            # усреднение: GET-запусков на плато (1..100)
+    cycleTime_s: float = 0.3     # паспортное время цикла 0.15…0.5 с
+    timeBoundS_s: float = 0.05   # граница ошибки синхронизации (--time-bound-s)
+    vacRms_V: float = 0.1        # действительное (или обоснованное) Vac на DUT
+    rBias_ohm: float = 20000.0   # 20 кОм — DC-ветвь штатного входа (§2, §11)
+    # Шумовая модель Е7-12 (ВХОДНЫЕ ДАННЫЕ СИМУЛЯЦИИ, не паспорт):
+    uC_rel: float = 1e-4         # относительная неопределённость Cp
+    uGAbs_S: float = 1e-10       # абсолютная неопределённость Gp, См
+
+
+@dataclass
+class HfRecord:
+    """Одна HF-запись (METHOD §11, hf.csv): строка на HF-измерение.
+
+    Служебные поля (cP_F, insidePlateau, vdcDiff_V) в hf.csv НЕ экспортируются.
+    """
+    run: str
+    direction: str
+    step: int
+    start_s: float        # окно HF на шкале шага (от начала перехода), с
+    end_s: float
+    plateauStart_s: float  # фактические границы плато, с
+    plateauEnd_s: float
+    frequency_Hz: float
+    g_S: float            # Gp — параллельная проводимость (после штатных коррекций)
+    b_S: float            # ω·Cp > 0 — положительная B для ёмкости (§9)
+    vacRms_V: float
+    vdc_V: float          # V_DUT на плато (реконструкция V_S − R·I_bias, §11)
+    cP_F: float = 0.0
+    insidePlateau: bool = True
+    vdcDiff_V: float = 0.0
+
+
+@dataclass
+class HfCurvePoint:
+    """Точка ВЧ C-V (Е7-12): Cp‖Gp на плато шага, относится к V_after (§4)."""
+    vdc_V: float
+    cP_F: float
+    g_S: float
+    direction: str
+    insidePlateau: bool
     usable: bool
 
 
@@ -479,6 +566,8 @@ class RunResult:
     stopped: bool = False
     stopReason: Optional[str] = None
     cvCurve: List[CvPoint] = field(default_factory=list)
+    hfCurve: List["HfCurvePoint"] = field(default_factory=list)  # ВЧ C-V (Е7-12)
+    rBias_ohm: Optional[float] = None  # 20 кОм DC-ветви штатного входа Е7-12
     wPortTotal_J: float = 0.0
     dUTotal_J: float = 0.0
     dissipatedTotal_J: float = 0.0
@@ -640,7 +729,10 @@ FLAG_DESCRIPTIONS: Dict[str, str] = {
     "RANGE_OVERLOAD": "перегрузка диапазона измерения тока",
     "MISSED_START": "§6: начальный импульс мог пройти до первой апертуры (потеря привязки)",
     "INITIAL_GAP_PRESENT": "ненулевая задержка до первой апертуры",
-    "FIRST_STEP_DIAGNOSTIC": "§7.1: первый шаг — только диагностический",
+    "RC_INITIAL_GAP_SIGNIFICANT": "METHOD §5: τ=R·C (20 кОм в DC-ветви) — заметная доля заряда ступени до первой апертуры",
+  "HF_NOT_ON_PLATEAU": "METHOD §9: окно HF ± граница синхронизации не лежит на плато шага",
+  "HF_DC_MISMATCH": "METHOD §9: разность DC (vdc HF против V_after QS) превышает допуск",
+  "FIRST_STEP_DIAGNOSTIC": "§7.1: первый шаг — только диагностический",
     "BLANK_UNAVAILABLE": "режим blank: отдельный фоновый проход не реализован в этом прогоне",
     "BACKGROUND_UNAVAILABLE": "протокол A: вычитание фона недоступно (одиночное окно)",
     "TAIL_FIT_SINGULAR": "взвешенная подгонка хвоста вырождена (окна с нулевым разбросом)",
@@ -1060,6 +1152,112 @@ def window_charge(knots: List[VoltKnot], t_start_state: ModelState, a: float, b:
 
     total = q_fast + q_leak + sum(q_branch)
     return WindowChargeResult(total / (b - a), q_fast, q_branch, q_leak, state)
+
+# ============================== Е7-12: протокол и физика ВЧ (METHOD.pdf) ==============================
+# Коды табл. 5/6 ТО 2.724.011 (из E712_GUI_v1_5_0.py; только режим CG).
+E712_MODE_CG = 0x03          # ёмкость, параллельная схема (C‖G)
+E712_LEVEL_CODES = {"x1": 0x14, "x0.1": 0x10}       # уровень тест-сигнала
+E712_RANGE_CODES = {"AUTO": 0x20, 1: 0x2E, 2: 0x2D, 3: 0x2C, 4: 0x2B, 5: 0x2A}
+E712_OUT_PC = 0x38           # вывод РС — Cp (ОЗУ Мс15)
+E712_OUT_AC = 0x30           # вывод АС — Gp (ОЗУ Мс16)
+USB_GPIB_V2_VID = 0x03EB     # адаптер UsbGpib V2 (xyphro)
+USB_GPIB_V2_PID = 0x2065
+# Байты смещения Е7-12 (0x48/0x40 — вид U/I; 0x5x/0x6x/0x7x — разряды) — ЗАПРЕЩЕНЫ:
+# смещение от Е7-12 никогда не используется (METHOD §2), блокируются драйвером.
+E712_FORBIDDEN_BYTES = frozenset(
+    [0x48, 0x40]
+    + [0x50 + d for d in range(10)]
+    + [0x60 + d for d in range(10)]
+    + [0x70 + d for d in range(4)])
+
+
+def e712_allowed_bytes() -> set:
+    """Белый список байтов ДАННЫХ для режима CG (без байтов смещения)."""
+    return ({E712_MODE_CG} | set(E712_LEVEL_CODES.values())
+            | set(E712_RANGE_CODES.values()) | {E712_OUT_PC, E712_OUT_AC})
+
+
+def validate_e712(e712: E712Config) -> None:
+    """Валидация паспорта Е7-12 (бросает ValueError)."""
+    if not isinstance(e712.gpibAddr, int) or not 1 <= e712.gpibAddr <= 30:
+        raise ValueError("КОП-адрес Е7-12 должен быть целым 1..30")
+    if e712.level not in E712_LEVEL_CODES:
+        raise ValueError("Уровень Е7-12: x0.1 или x1")
+    if e712.range not in E712_RANGE_CODES:
+        raise ValueError("Предел Е7-12: AUTO или 1..5")
+    if not isinstance(e712.averages, int) or not 1 <= e712.averages <= 100:
+        raise ValueError("Усреднение Е7-12: целое 1..100")
+    if not 0.05 <= e712.cycleTime_s <= 5:
+        raise ValueError("Время цикла Е7-12 должно быть 0.05…5 с (паспорт 0.15…0.5 с)")
+    if e712.timeBoundS_s < 0:
+        raise ValueError("Граница синхронизации timeBoundS_s >= 0")
+    if e712.vacRms_V <= 0:
+        raise ValueError("Vac на DUT должен быть > 0")
+    if e712.rBias_ohm < 0:
+        raise ValueError("rBias_ohm >= 0 (0 = без реконструкции V_DUT)")
+    if e712.uC_rel < 0 or e712.uGAbs_S < 0:
+        raise ValueError("Неопределённости Е7-12 не могут быть отрицательными")
+
+
+def hf_admittance(dut: DutModel, v_d: float, omega: float) -> Tuple[float, float, float]:
+    """Малосигнальный адмитанс модели DUT на частоте omega в точке v_d:
+
+      Y(omega) = G + j*omega*C_fast(v_d) + Sum_m j*omega*C_m/(1 + j*omega*tau_m)
+
+    точный линейный анализ цепи (Cp — параллельный эквивалент, §9).
+    Сопротивление 20 кОм в DC-ветви в тракт 1 МГц НЕ входит (METHOD §2).
+    Возвращает (g_S, b_S, cP_F): B > 0 для ёмкости, Cp = B/omega.
+    """
+    re_y = dut.g_S
+    im_y = omega * fast_capacitance(v_d, dut)
+    for br in dut.branches:
+        w_tau = omega * br.tau_s
+        denom = 1.0 + w_tau * w_tau
+        re_y += (w_tau * w_tau * br.c_F) / denom / br.tau_s  # -> C/tau при w*tau >> 1
+        im_y += (omega * br.c_F) / denom
+    return re_y, im_y, im_y / omega
+
+
+def bias_endpoint(dut: DutModel, x: Sequence[float], v_source: float,
+                  r_bias: float) -> Tuple[float, float, float]:
+    """Установившаяся рабочая точка DUT: V_DUT = V_S − R·I_bias (METHOD §2, §11).
+
+    i_bias = G·v_d + Sum_m C_m*(v_d − x_m)/tau_m (ёмкости DC не проводят);
+    линейно по v_d -> прямое решение. Возвращает (v_source, i_bias, v_dut).
+    """
+    k = dut.g_S
+    s = 0.0
+    for m, br in enumerate(dut.branches):
+        xm = x[m] if m < len(x) else v_source
+        k += br.c_F / br.tau_s
+        s -= br.c_F * xm / br.tau_s
+    denom = 1.0 + r_bias * k
+    v_d = (v_source - r_bias * s) / denom
+    return v_source, k * v_d + s, v_d
+
+
+def quantize5(value: float) -> float:
+    """Квантование показания Е7-12: мантисса 5 цифр x 10^порядок
+    (формат «[±]N.NNNN E [±]NN[ед.]», E712_GUI_v1_5_0.py: decode_measurement)."""
+    if not math.isfinite(value) or value == 0:
+        return value
+    a = abs(value)
+    exp10 = math.floor(math.log10(a))
+    scale = 10.0 ** (exp10 - 4)
+    mantissa = round(a / scale)
+    q = mantissa * scale
+    if mantissa >= 100000:
+        q = 10.0 ** (exp10 + 1)
+    return -q if value < 0 else q
+
+
+def aperture_suppression(aperture_s: float, freq_hz: float = E712_FREQUENCY_HZ) -> float:
+    """Подавление несущей прямоугольной апертурой (METHOD §8): |sin(pi*f*T)/(pi*f*T)|."""
+    x_ = math.pi * freq_hz * aperture_s
+    if abs(x_) < 1e-12:
+        return 1.0
+    return abs(math.sin(x_) / x_)
+
 
 # ============================== Офлайн-анализатор (порт analysis.ts / qscv_final.py) ==============================
 #
@@ -1848,13 +2046,27 @@ def _new_run_id() -> str:
 
 
 def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
-                        progress: Optional[Callable[[str], bool]] = None) -> List[RunResult]:
+                        progress: Optional[Callable[[str], bool]] = None,
+                        e712: Optional[E712Config] = None) -> List[RunResult]:
     """Выполнение последовательности (§7): циклы × направления × шаги (симуляция).
 
     progress(direction_label, ...) — необязательный колбэк после каждого шага;
     возврат False из колбэка немедленно останавливает последовательность
-    (кнопка «Стоп» в GUI)."""
+    (кнопка «Стоп» в GUI).
+
+    Совмещённый опыт QS+HF (METHOD.pdf): при e712 != None на каждом плато шага
+    выполняются HF-измерения Е7-12 (CG, 1 МГц): записи с окнами на плато,
+    реконструкция концов шага V_DUT = V_S − R·I_bias (§11 --derive-voltage),
+    состояние ветвей релаксирует и через выдержку плато. QS-часть — та же
+    точная аналитика (идеальное 4-проводное измерение); влияние 20 кОм —
+    в реконструкции концов и диагностике τ=R·C (§2, §5)."""
     validate_config(cfg)
+    if e712 is not None:
+        validate_e712(e712)
+        if cfg.protocol != "aperture_charge":
+            raise ValueError("Совмещённый опыт QS+HF требует протокол B "
+                             "(aperture_charge): несколько апертурных средних "
+                             "на шаг (METHOD §3)")
     rng = mulberry32(seed)
     noise_ui, noise_offset = smu_noise_config(cfg)
     aperture = aperture_from_config(cfg)
@@ -2114,11 +2326,86 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                 v_next = points[k + 1]
                 is_first_overall = executed_steps == 0
                 pre_settled = prebias_confirmed if is_first_overall else k > 0
+                state_before = state
                 step, state_after, stop = run_step(direction, k, v_prev, v_next, pre_settled)
                 state = state_after
                 if run is None:
                     run = make_run(direction, cycle)
                     runs.append(run)
+
+                # ---- Совмещённый опыт QS+HF (METHOD.pdf): HF на плато шага ----
+                if e712 is not None:
+                    r_bias = e712.rBias_ohm
+                    n_hf = max(1, int(e712.averages))
+                    t_hold = 2 * e712.timeBoundS_s + n_hf * e712.cycleTime_s
+                    # Концы шага (§11 --derive-voltage): V_DUT = V_S − R·I_bias
+                    _, i_bef, vd_bef = bias_endpoint(dut, state_before.x, v_prev, r_bias)
+                    _, i_aft, vd_aft = bias_endpoint(dut, state_after.x, v_next, r_bias)
+                    # Выдержка плато: ветви релаксируют и во время HF-измерений
+                    state_plateau = relax_state(state_after, v_next, t_hold, dut)
+                    _, i_hf, vd_hf = bias_endpoint(dut, state_plateau.x, v_next, r_bias)
+                    omega = 2.0 * math.pi * E712_FREQUENCY_HZ
+                    plateau_start = max(win_b[-1], cfg.tranDelay_s + cfg.tranTime_s)
+                    plateau_end = plateau_start + t_hold
+                    records: List[HfRecord] = []
+                    for n_i in range(n_hf):
+                        w_start = plateau_start + e712.timeBoundS_s + n_i * e712.cycleTime_s
+                        w_end = w_start + e712.cycleTime_s
+                        inside = (w_start - e712.timeBoundS_s >= plateau_start - 1e-12 and
+                                  w_end + e712.timeBoundS_s <= plateau_end + 1e-12)
+                        g_true, _b_true, cp_true = hf_admittance(dut, vd_hf, omega)
+                        g_q = quantize5(g_true + gauss(rng) * e712.uGAbs_S)
+                        c_q = quantize5(cp_true * (1.0 + gauss(rng) * e712.uC_rel))
+                        records.append(HfRecord(
+                            run=run.label, direction=direction, step=k,
+                            start_s=w_start, end_s=w_end,
+                            plateauStart_s=plateau_start, plateauEnd_s=plateau_end,
+                            frequency_Hz=E712_FREQUENCY_HZ, g_S=g_q,
+                            b_S=omega * c_q, vacRms_V=e712.vacRms_V, vdc_V=vd_hf,
+                            cP_F=c_q, insidePlateau=inside,
+                            vdcDiff_V=vd_hf - vd_aft))
+                    step.hf = records
+                    step.vSourceBefore_V = v_prev
+                    step.vSourceAfter_V = v_next
+                    step.iBiasBefore_A = i_bef
+                    step.iBiasAfter_A = i_aft
+                    step.rBias_ohm = r_bias
+                    if r_bias > 0:
+                        # §11: напряжения — реальные установившиеся напряжения DUT
+                        step.vBefore_V = vd_bef
+                        step.vAfter_V = vd_aft
+                        dv_dut = vd_aft - vd_bef
+                        step.dv_V = dv_dut
+                        step.vMid_V = (vd_bef + vd_aft) / 2.0
+                        if dv_dut != 0:
+                            step.cSec_F = step.qCorrected_C / dv_dut
+                            step.uC_F = step.uQ_C / abs(dv_dut)
+                    if any(not r_.insidePlateau for r_ in records):
+                        step.flags.append("HF_NOT_ON_PLATEAU")
+                    vdc_diff = records[0].vdcDiff_V if records else 0.0
+                    if abs(vdc_diff) > 0.01 * max(abs(step.dv_V), 1e-3):
+                        step.flags.append("HF_DC_MISMATCH")
+                    # §5: τ = R·C — доля заряда ступени до первой апертуры RC
+                    c_tot = fast_capacitance(step.vMid_V, dut) + sum(
+                        br.c_F for br in dut.branches)
+                    tau_rc = r_bias * c_tot
+                    if win_a[0] > 0 and tau_rc > 0:
+                        missed_frac = -math.expm1(-win_a[0] / tau_rc)
+                        if missed_frac > cfg.convergencePct / 100.0:
+                            step.flags.append("RC_INITIAL_GAP_SIGNIFICANT")
+                    step.flags = list(dict.fromkeys(step.flags))
+                    # Состояние на следующий шаг — после выдержки плато
+                    state = state_plateau
+                    c_mean = sum(r_.cP_F for r_ in records) / len(records)
+                    g_mean = sum(r_.g_S for r_ in records) / len(records)
+                    run.hfCurve.append(HfCurvePoint(
+                        vdc_V=vd_hf, cP_F=c_mean, g_S=g_mean, direction=direction,
+                        insidePlateau=all(r_.insidePlateau for r_ in records),
+                        usable=(step.preSettled and step.usableForPair
+                                and all(r_.insidePlateau for r_ in records))))
+                    if run.rBias_ohm is None:
+                        run.rBias_ohm = r_bias
+
                 run.steps.append(step)
                 run.cvCurve.append(CvPoint(
                     vMid_V=step.vMid_V, cSec_F=step.cSec_F, uC_F=step.uC_F,
@@ -2515,13 +2802,30 @@ def _csv_escape(s: str) -> str:
     return s
 
 
+HEADER_QSCV_FINAL_HF = (HEADER_QSCV_FINAL +
+    ",vsource_before_V,vsource_after_V,ibias_before_A,ibias_after_A")
+HEADER_HF = ("run,direction,step,start_s,end_s,plateau_start_s,plateau_end_s,"
+             "frequency_Hz,g_S,b_S,vac_rms_V,vdc_V")
+HEADER_JOINT = ("run,direction,step,v_before_dut_V,v_after_dut_V,vdc_V,dc_diff_V,"
+                "c_sec_F,u_c_F,c_p_hf_F,g_S,b_S,plateau_ok,pre_settled,flags")
+
+
 def journal_csv(run: RunResult, fmt: str = "methodology") -> str:
     """Журнал: одна строка на апертуру (методика §13).
 
-    methodology: run,direction,step,v_before_V,v_after_V,a_s,b_s,i_avg_A,
-                 i_background_A,u_i_A,pre_settled,status
-    qscv_final:  acquisition.csv офлайн-анализатора qscv_final.py."""
-    rows: List[str] = [HEADER_METHODOLOGY if fmt == "methodology" else HEADER_QSCV_FINAL]
+    methodology:    run,direction,step,v_before_V,v_after_V,a_s,b_s,i_avg_A,
+                    i_background_A,u_i_A,pre_settled,status
+    qscv_final:     acquisition.csv офлайн-анализатора qscv_final.py;
+    qscv_final_hf:  то же + колонки --derive-voltage (METHOD §11):
+                    vsource_before/after_V, ibias_before/after_A
+                    (v_before/v_after — реальные установившиеся напряжения DUT)."""
+    if fmt == "methodology":
+        header = HEADER_METHODOLOGY
+    elif fmt == "qscv_final_hf":
+        header = HEADER_QSCV_FINAL_HF
+    else:
+        header = HEADER_QSCV_FINAL
+    rows: List[str] = [header]
     for step in run.steps:
         for ap in step.apertures:
             if fmt == "methodology":
@@ -2535,14 +2839,68 @@ def journal_csv(run: RunResult, fmt: str = "methodology") -> str:
                     _csv_escape(status),
                 ]))
             else:
-                rows.append(",".join([
+                cells = [
                     _csv_escape(run.label), step.direction, str(step.step),
                     _num(step.vBefore_V), _num(step.vAfter_V),
                     _num(ap.a_s), _num(ap.b_s),
                     _num(ap.i_avg_A), _num(ap.u_i_A),
                     _num(ap.i_background_A), _num(0), _num(0),
                     "true" if step.preSettled else "false",
-                ]))
+                ]
+                if fmt == "qscv_final_hf":
+                    # --derive-voltage (METHOD §11): исходные данные концов шага
+                    cells += [
+                        _num(step.vSourceBefore_V
+                             if step.vSourceBefore_V is not None else step.vBefore_V),
+                        _num(step.vSourceAfter_V
+                             if step.vSourceAfter_V is not None else step.vAfter_V),
+                        _num(step.iBiasBefore_A or 0.0),
+                        _num(step.iBiasAfter_A or 0.0),
+                    ]
+                rows.append(",".join(cells))
+    return "\n".join(rows) + "\n"
+
+
+def hf_csv(run: RunResult) -> str:
+    """HF-журнал (METHOD §11, hf.csv): одна строка на HF-измерение Е7-12.
+
+    Времена — на общей шкале шага (от начала перехода); границы плато —
+    фактические, не время приёма VISA. G/B — после штатных коррекций
+    в известной опорной плоскости; B > 0 для ёмкости (§9)."""
+    rows: List[str] = [HEADER_HF]
+    for step in run.steps:
+        if not step.hf:
+            continue
+        for r in step.hf:
+            rows.append(",".join([
+                _csv_escape(run.label), r.direction, str(r.step),
+                _num(r.start_s), _num(r.end_s),
+                _num(r.plateauStart_s), _num(r.plateauEnd_s),
+                _num(r.frequency_Hz), _num(r.g_S), _num(r.b_S),
+                _num(r.vacRms_V), _num(r.vdc_V),
+            ]))
+    return "\n".join(rows) + "\n"
+
+
+def joint_csv(run: RunResult) -> str:
+    """Совместные записи QS+HF (METHOD §9): связь по run/direction/step."""
+    rows: List[str] = [HEADER_JOINT]
+    for step in run.steps:
+        if not step.hf:
+            continue
+        c_mean = sum(r.cP_F for r in step.hf) / len(step.hf)
+        g_mean = sum(r.g_S for r in step.hf) / len(step.hf)
+        all_inside = all(r.insidePlateau for r in step.hf)
+        rows.append(",".join([
+            _csv_escape(run.label), step.direction, str(step.step),
+            _num(step.vBefore_V), _num(step.vAfter_V),
+            _num(step.hf[0].vdc_V), _num(step.hf[0].vdcDiff_V),
+            _num(step.cSec_F), _num(step.uC_F),
+            _num(c_mean), _num(g_mean), _num(step.hf[0].b_S),
+            "true" if all_inside else "false",
+            "true" if step.preSettled else "false",
+            _csv_escape(";".join(step.flags) if step.flags else "OK"),
+        ]))
     return "\n".join(rows) + "\n"
 
 
@@ -3374,6 +3732,262 @@ class HardwareRunner:
                 self.visa.write(":OUTP OFF")
             except Exception:  # noqa: BLE001 — лучшее усилие при ошибке
                 pass
+
+# ============================== Е7-12: КОП-журнал и драйвер реального прибора ==============================
+
+
+def e712_kop_log(cfg: E712Config, steps: List[Tuple[str, int, float, int]]) -> str:
+    """Журнал КОП-обмена с Е7-12 для реального прогона (аналог .scpi).
+
+    Только адресация и режим CG из E712_GUI_v1_5_0.py; байты смещения отсутствуют.
+    steps: список (direction, step, vSourceNext_V, nTrigger).
+    """
+    def hx(b: int) -> str:
+        return "0x" + hex(b)[2:].upper().zfill(2)
+
+    lines: List[str] = [
+        "' Е7-12 — КОП-журнал для реального прогона (только режим CG)",
+        "' Протокол: E712_GUI_v1_5_0.py (табл. 5/6 ТО 2.724.011); адресация — UsbGpib V2",
+        "' СМЕЩЕНИЕ ОТ Е7-12 НЕ ИСПОЛЬЗУЕТСЯ НИКОГДА: байты 0x48/0x40/0x5x/0x6x/0x7x запрещены;",
+        "' смещение подаёт B2910BL через штатный вход Е7-12 (20 кОм в DC-ветви, METHOD §2).",
+        "' Коррекция электрической длины фикстуры — штатная в Е7-12 (§10). Предел системы: 200 В (§12).",
+        "",
+        "' --- Подключение: адаптер UsbGpib V2 (VID 03EB, PID 2065), pyvisa",
+        f"!addr {cfg.gpibAddr}",
+        "!autoid off",
+        "' --- СБУ (DCL) — исходное состояние прибора (запись регистров не читается)",
+        "<DCL>  ' instr.clear() — интерфейсная команда с ATN, НЕ байт данных",
+        "",
+        "' --- Настройка CG одним пакетом: режим, предел, уровень (табл. 5)",
+        f"<DATA {hx(E712_MODE_CG)}>  ' режим CG (C‖G, параллельная схема)",
+        f"<DATA {hx(E712_RANGE_CODES[cfg.range])}>  ' предел {cfg.range}",
+        f"<DATA {hx(E712_LEVEL_CODES[cfg.level])}>  ' уровень {cfg.level}",
+        "",
+        "' --- На каждое плато шага: ЗАП (GET, с ATN) → чтение РС и АС по handshake до КП (EOI)",
+        "' Формат ответа: 11 байт ASCII «[±]N.NNNN E [±]NN[ед.]», значение в СИ (Ф, См).",
+    ]
+    for direction, step, v_next, n_trigger in steps:
+        ru = "прямой" if direction == "forward" else "обратный"
+        lines.append(f"' шаг {step} ({ru} ход): плато V_S = {v_next} В")
+        for _ in range(n_trigger):
+            lines += [
+                "<GET>  ' ЗАП — запуск цикла измерения (счётчик тактов → 0)",
+                f"<DATA {hx(E712_OUT_PC)}>  ' вывод РС — Cp (ОЗУ Мс15)",
+                "<READ 11>  ' чтение 11 байт до EOI",
+                f"<DATA {hx(E712_OUT_AC)}>  ' вывод АС — Gp (ОЗУ Мс16)",
+                "<READ 11>  ' чтение 11 байт до EOI",
+            ]
+    lines += ["", "' --- Завершение: СБУ (DCL); выход адаптера — закрыть VISA-сессию", "<DCL>"]
+    return "\n".join(lines) + "\n"
+
+
+def e712_decode_measurement(data: bytes) -> Tuple[float, str]:
+    """Декодирует одну посылку Е7-12 (11 байт ASCII) → (значение_СИ, единица).
+
+    Порт decode_measurement из E712_GUI_v1_5_0.py (табл. 9):
+    значение = мантисса(5 цифр) × 10^порядок; C → Ф, G → См.
+    """
+    digits: List[str] = []
+    exp_digits: List[str] = []
+    sign = 1.0
+    exp_sign = 1
+    saw_sep = False
+    unit = ""
+    unit_codes = {0x03: ("C", "F"), 0x0C: ("L", "H"), 0x07: ("G", "S"),
+                  0x02: ("R", "Ohm"), 0x04: ("D", ""), 0x05: ("E", "")}
+    for byte in data:
+        if isinstance(byte, str):
+            byte = ord(byte)
+        upper = byte & 0xF0
+        lower = byte & 0x0F
+        if upper == 0x20:  # знак
+            if lower == 0x0D and not saw_sep:
+                sign = -1.0
+            elif lower == 0x0D:
+                exp_sign = -1
+        elif upper == 0x30 and lower <= 9:  # цифра
+            (exp_digits if saw_sep else digits).append(str(lower))
+        elif upper in (0x40, 0x50):  # единица/разделитель
+            ch = unit_codes.get(lower, ("?", "?"))[0]
+            if ch == "E":
+                saw_sep = True
+            elif ch != "?":
+                unit = unit_codes[lower][1]
+    mantissa = int("".join(digits).rjust(5, "0")) if digits else 0
+    exponent = int("".join(exp_digits)) if exp_digits else 0
+    return sign * mantissa * (10.0 ** (exp_sign * exponent)), unit
+
+
+class E712Driver:
+    """Драйвер реального Е7-12 через адаптер UsbGpib V2 (pyvisa) — только CG.
+
+    Из E712_GUI_v1_5_0.py взяты ТОЛЬКО адресация и команды CG:
+      - адаптер UsbGpib V2: «!addr N» (КОП-адрес), «!autoid off» (обязательно —
+        иначе адаптер шлёт «*IDN?» КАК ДАННЫЕ и портит регистры прибора);
+      - интерфейсные команды (табл. 6, с ATN): ЗАП = GET → assert_trigger(),
+        СБУ = DCL → clear(); байтом данных их посылать НЕЛЬЗЯ;
+      - байты данных (табл. 5): CG 0x03, уровень/предел, селекторы ОЗУ 0x38/0x30;
+      - вывод: 11 байт ASCII до КП (EOI); ОЗУ отдаёт прошлый отсчёт —
+        свежесть гарантируется ЗАП + чтением по handshake (цикл 0.15…0.5 с).
+
+    СМЕЩЕНИЕ ОТ Е7-12 НИКОГДА НЕ ИСПОЛЬЗУЕТСЯ: байты E712_FORBIDDEN_BYTES
+    блокируются _write_data_bytes (белый список только CG).
+    """
+
+    def __init__(self, cfg: E712Config, resource: Optional[str] = None):
+        self.cfg = cfg
+        self.resource = resource
+        self.rm = None
+        self.inst = None
+        self.log: List[str] = []
+
+    def _record(self, direction: str, data: str) -> None:
+        self.log.append(f"{direction} {data.strip()[:200]}")
+        if len(self.log) > 4000:
+            del self.log[:2000]
+
+    def _pulse_indicator(self) -> None:
+        """USBTMC pulse indicator request — нужен перед командами адаптера
+        (E712_GUI_v1_5_0.py: _pulse_indicator)."""
+        try:
+            self.inst.control_in(request_type=0xA1, request=0x40, value=0, index=0, length=1)
+        except Exception:  # noqa: BLE001 — лучшее усилие
+            pass
+
+    def _adapter_cmd(self, cmd: str) -> None:
+        self._pulse_indicator()
+        self.inst.write(cmd)
+        self._record(">>", cmd)
+
+    def _find_usbgpib_resource(self) -> Optional[str]:
+        for r in self.rm.list_resources():
+            low = r.lower()
+            if (f"0x{USB_GPIB_V2_VID:04x}" in low and f"0x{USB_GPIB_V2_PID:04x}" in low) or \
+               (f"{USB_GPIB_V2_VID:04x}" in low and f"{USB_GPIB_V2_PID:04x}" in low):
+                return r
+        return None
+
+    def connect(self) -> str:
+        """Открытие сессии: адаптер → !addr → !autoid off → СБУ (DCL).
+
+        Байты смещения (группы 0x4_/0x5_/0x6_/0x7_) НЕ отправляются никогда;
+        аппаратный выключатель внутреннего смещения Е7-12 должен быть ОТКЛ.
+        """
+        try:
+            import pyvisa  # ленивый импорт
+        except ImportError as e:
+            raise InstrumentError(
+                "Модуль pyvisa не установлен: pip install pyvisa pyvisa-py") from e
+        try:
+            self.rm = pyvisa.ResourceManager()
+        except Exception as e:  # noqa: BLE001
+            raise InstrumentError(
+                "ResourceManager не открыт — установите VISA-бэкенд: " + str(e)) from e
+        resource = self.resource or self._find_usbgpib_resource()
+        if not resource:
+            raise InstrumentError(
+                f"Адаптер UsbGpib V2 (VID 0x{USB_GPIB_V2_VID:04X}, "
+                f"PID 0x{USB_GPIB_V2_PID:04X}) не найден: "
+                f"{list(self.rm.list_resources())}")
+        self.inst = self.rm.open_resource(resource, open_timeout=5000)
+        self.inst.timeout = 5000
+        self.inst.write_termination = "\n"
+        try:
+            self._adapter_cmd(f"!addr {self.cfg.gpibAddr}")
+        except Exception:  # noqa: BLE001 — некритично, адрес может быть в конфиге адаптера
+            pass
+        # AutoID OFF: иначе адаптер шлёт «*IDN?» как данные — портит регистры (e712_kop.py).
+        self._adapter_cmd("!autoid off")
+        # СБУ (DCL): исходное состояние. Смещение не трогаем — оно никогда не используется.
+        self.inst.clear()
+        self._record(">>", "<DCL> (СБУ)")
+        # Настройка CG одним пакетом: режим, предел, уровень (табл. 5).
+        self.setup_cg()
+        return resource
+
+    @property
+    def connected(self) -> bool:
+        return self.inst is not None
+
+    def _write_data_bytes(self, codes: Sequence[int], label: str = "") -> None:
+        """Отправляет байты ДАННЫХ (без ATN) с белым списком CG.
+
+        Байт вне e712_allowed_bytes() (в т.ч. любые байты смещения) — ошибка:
+        посторонний байт пишет чужой регистр (дешифрация старшего ниббла ROM Мс9).
+        """
+        allowed = e712_allowed_bytes()
+        for c in codes:
+            if c not in allowed:
+                raise InstrumentError(
+                    f"Байт 0x{c:02X} вне белого списка CG (смещение Е7-12 "
+                    "не используется никогда) — передача заблокирована")
+        payload = bytes(codes)
+        self.inst.write_raw(payload)
+        self._record(">>", f"<DATA {payload.hex(' ').upper()}> {label}")
+
+    def setup_cg(self) -> None:
+        """Режим CG: [CG, предел, уровень] одним пакетом (measure_once pattern)."""
+        self._write_data_bytes(
+            [E712_MODE_CG, E712_RANGE_CODES[self.cfg.range],
+             E712_LEVEL_CODES[self.cfg.level]],
+            label="SETUP CG")
+
+    def trigger(self) -> None:
+        """ЗАП = GET (интерфейсная команда с ATN) — не байт данных."""
+        self.inst.assert_trigger()
+        self._record(">>", "<GET> (ЗАП)")
+
+    def _read_measurement(self, out_code: int, label: str) -> Tuple[float, str]:
+        self._write_data_bytes([out_code], label=f"SELECT {label}")
+        data = self.inst.read_raw()
+        self._record("<<", repr(data[:24]))
+        if not data:
+            raise InstrumentError(f"Е7-12 не ответил на селектор {label} (таймаут)")
+        return e712_decode_measurement(data[:11])
+
+    def measure_once(self) -> Tuple[float, float]:
+        """Одно измерение CG: ЗАП (GET) → чтение РС (Cp) и АС (Gp) по handshake.
+
+        Е7-12 не выдаёт данные автоматически после ЗАП: пишутся в ОЗУ Мс15/Мс16;
+        чтение — селекторами 0x38/0x30, адаптер ждёт КП (EOI), sleep не нужен.
+        Возвращает (Cp_Ф, Gp_См).
+        """
+        self.trigger()
+        c_p, unit_c = self._read_measurement(E712_OUT_PC, "РС")
+        g_p, unit_g = self._read_measurement(E712_OUT_AC, "АС")
+        if unit_c not in ("F", ""):
+            raise InstrumentError(f"Неожиданная единица Cp: «{unit_c}» (ожидалась Ф)")
+        if unit_g not in ("S", ""):
+            raise InstrumentError(f"Неожиданная единица Gp: «{unit_g}» (ожидалась См)")
+        return c_p, g_p
+
+    def measure_averaged(self) -> Tuple[float, float]:
+        """Усреднение по cfg.averages запускам (темп задаёт сам прибор)."""
+        n = max(1, self.cfg.averages)
+        c_acc = g_acc = 0.0
+        for _ in range(n):
+            c_p, g_p = self.measure_once()
+            c_acc += c_p
+            g_acc += g_p
+        return c_acc / n, g_acc / n
+
+    def close(self) -> None:
+        try:
+            if self.inst is not None:
+                try:
+                    self.inst.clear()  # СБУ — исходное состояние
+                except Exception:  # noqa: BLE001
+                    pass
+                self.inst.close()
+        finally:
+            self.inst = None
+            if self.rm is not None:
+                try:
+                    self.rm.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.rm = None
+
 
 # ============================== Виджеты tkinter ==============================
 # Собственные облегчённые компоненты: числовые поля с научной записью,
@@ -4704,6 +5318,398 @@ class VerificationTab:
                 text=f"{mark}: ошибка {res.errorRelPct:+.3f} % (допуск ±{res.tolerancePct:g} %)",
                 foreground=COLOR_OK if res.pass_ else COLOR_FAIL)
 
+# ============================== ВЧ C–V (Е7-12): совмещённый опыт QS+HF ==============================
+
+
+class HfTab:
+    """ВЧ C-V (Е7-12, 1 МГц, CG) в совмещённом опыте с QS (METHOD.pdf).
+
+    Смещение от Е7-12 НИКОГДА не используется; смещение подаёт B2910BL через
+    штатный вход Е7-12 (20 кОм в DC-ветви). Кривые C_sec и Cp показываются
+    вместе, но НЕ приравниваются (§9)."""
+
+    def __init__(self, notebook, app):
+        import tkinter as tk
+        from tkinter import ttk
+        self.app = app
+        self.state = app.state
+        outer = ttk.Frame(notebook, padding=10)
+        notebook.add(outer, text=" ВЧ C-V (Е7-12) ")
+        self.notebook = notebook
+        self.queue: "queue.Queue" = queue.Queue()
+        self.worker: Optional[threading.Thread] = None
+        self.stop_event = threading.Event()
+        self._progress_count = 0
+        self._total_steps = 1
+
+        head = ttk.Label(outer, text=(
+            "Совмещённый опыт QS+HF (METHOD.pdf): B2910BL задаёт ступенчатое смещение и "
+            "измерает QS-ток апертурами (протокол B); Е7-12 измерает комплексную проводимость "
+            "на несущей 1 МГц (только CG). СМЕЩЕНИЕ ОТ Е7-12 НИКОГДА НЕ ИСПОЛЬЗУЕТСЯ — "
+            "смещение подаёт B2910BL через штатный вход Е7-12 (20 кОм в DC-ветви, не в тракте "
+            "1 МГц). Коррекция электрической длины фикстуры — штатная в Е7-12 (§10)."),
+            foreground=COLOR_INFO, wraplength=940, justify="left")
+        head.pack(anchor="w", pady=(0, 6))
+
+        # --- Паспорт Е7-12 ---
+        passp = ttk.LabelFrame(outer, text="Паспорт Е7-12 (только адресация и CG; "
+                                           "табл. 5/6 ТО 2.724.011)", padding=8)
+        passp.pack(fill="x")
+        pf = ttk.Frame(passp)
+        pf.pack(fill="x")
+        self.f_addr = self._row(pf, 0, 0, "КОП-адрес (1..30)", "", width=6)
+        self.f_addr.set(1)
+        ttk.Label(pf, text="Уровень сигнала").grid(row=0, column=2, sticky="w", padx=(12, 2))
+        self.level_var = tk.StringVar(value="x0.1")
+        ttk.Combobox(pf, textvariable=self.level_var, width=8, state="readonly",
+                     values=["x0.1 (0.1 В)", "x1 (1.0 В)"]).grid(row=0, column=3, sticky="w")
+        ttk.Label(pf, text="Предел").grid(row=0, column=4, sticky="w", padx=(12, 2))
+        self.range_var = tk.StringVar(value="AUTO")
+        ttk.Combobox(pf, textvariable=self.range_var, width=6, state="readonly",
+                     values=["AUTO", "1", "2", "3", "4", "5"]).grid(row=0, column=5, sticky="w")
+        self.f_avg = self._row(pf, 1, 0, "Усреднение (ЗАП на плато)", "", width=6)
+        self.f_avg.set(1)
+        self.f_cycle = self._row(pf, 1, 2, "Время цикла (паспорт 0.15…0.5)", "с")
+        self.f_cycle.set(0.3)
+        self.f_tbound = self._row(pf, 2, 0, "Граница синхронизации", "с")
+        self.f_tbound.set(0.05)
+        self.f_vac = self._row(pf, 2, 2, "Vac на DUT (СКЗ)", "В")
+        self.f_vac.set(0.1)
+        self.f_rb = self._row(pf, 3, 0, "R DC-ветви штатного входа", "Ом")
+        self.f_rb.set(20000.0)
+        self.f_uc = self._row(pf, 3, 2, "u(Cp)/Cp — шум (сим.)", "")
+        self.f_uc.set(1e-4)
+        self.f_ug = self._row(pf, 4, 0, "u(Gp) — шум (сим.)", "См")
+        self.f_ug.set(1e-10)
+        for f in (self.f_addr, self.f_avg, self.f_cycle, self.f_tbound,
+                  self.f_vac, self.f_rb, self.f_uc, self.f_ug):
+            f.on_change = self._refresh_diagnostics
+        for var in (self.level_var, self.range_var):
+            var.trace_add("write", lambda *_: self._refresh_diagnostics())
+        self.diag_label = ttk.Label(passp, text="", justify="left", font=FONT_MONO,
+                                    foreground=COLOR_TRUE)
+        self.diag_label.pack(anchor="w", pady=(6, 0))
+
+        # --- Запуск ---
+        run_frame = ttk.Frame(outer)
+        run_frame.pack(fill="x", pady=6)
+        self.run_button = ttk.Button(run_frame, text="▶ Выполнить QS + HF (симуляция)",
+                                     command=self._start)
+        self.run_button.pack(side="left")
+        self.stop_button = ttk.Button(run_frame, text="■ Стоп", command=self._stop,
+                                      state="disabled")
+        self.stop_button.pack(side="left", padx=6)
+        self.progress = ttk.Progressbar(run_frame, length=300, mode="determinate")
+        self.progress.pack(side="left", padx=8)
+        self.progress_label = ttk.Label(run_frame, text="")
+        self.progress_label.pack(side="left")
+        self.run_selector = ttk.Combobox(run_frame, width=28, state="readonly",
+                                         values=[])
+        self.run_selector.pack(side="left", padx=8)
+        self.run_selector.bind("<<ComboboxSelected>>", lambda e: self._show_run())
+
+        # --- Совместные кривые ---
+        curves = ttk.LabelFrame(outer, text="QS C-V и HF C-V — вместе "
+                                            "(НЕ приравниваются, METHOD §9)", padding=6)
+        curves.pack(fill="both", expand=True)
+        self.plot = PlotCanvas(curves, x_label="V_DUT, В", y_label="C, Ф",
+                               height=230)
+        self.plot.frame.pack(fill="both", expand=True)
+        ttk.Label(curves, text=(
+            "C_sec — секущая Q-V в середине интервала (V_mid); Cp — параллельный эквивалент "
+            "на 1 МГц на плато (V_after). Разность кривых — не заряд ловушек без модели "
+            "соответствующей физической задачи (§9). Gp — активная составляющая (1 МГц)."),
+            foreground=COLOR_TRUE, wraplength=940, justify="left").pack(anchor="w")
+        self.gplot = PlotCanvas(curves, x_label="V_DUT, В", y_label="Gp, См",
+                                height=150)
+        self.gplot.frame.pack(fill="both", expand=True)
+
+        # --- Совместные записи ---
+        recs = ttk.LabelFrame(outer, text="Совместные записи QS+HF (§9): связь по "
+                                          "run/direction/step", padding=6)
+        recs.pack(fill="both", expand=True)
+        self.table = DataTable(recs, [
+            ("step", "Шаг", 44, "e"),
+            ("dir", "Напр.", 70, "w"),
+            ("vs", "V_S до→после, В", 150, "e"),
+            ("vd", "V_DUT до→после, В", 160, "e"),
+            ("ib", "I_bias, А", 90, "e"),
+            ("csec", "C_sec, Ф", 95, "e"),
+            ("cp", "Cp (1 МГц), Ф", 100, "e"),
+            ("gp", "Gp, См", 90, "e"),
+            ("ddc", "Δ DC, В", 80, "e"),
+            ("plat", "Плато", 90, "center"),
+        ], max_height=10)
+        self.table.frame.pack(fill="both", expand=True)
+
+        # --- Экспорт ---
+        exp = ttk.LabelFrame(outer, text="Экспорт (форматы qscv_final.py, METHOD §11)",
+                             padding=8)
+        exp.pack(fill="x")
+        for text, cmd in (
+                ("hf.csv (Е7-12, §11)", self._export_hf),
+                ("acquisition.csv (+ derive-voltage)", self._export_acq),
+                ("joint_records.csv (§9)", self._export_joint),
+                ("КОП-журнал Е7-12", self._export_kop)):
+            ttk.Button(exp, text=text, command=cmd).pack(side="left", padx=4)
+        self._refresh_diagnostics()
+
+    # ------------------------------ вспомогательное ------------------------------
+
+    def _row(self, master, row, col, label, unit, width=12):
+        from tkinter import ttk
+        frame = ttk.Frame(master)
+        frame.grid(row=row, column=col, columnspan=2, sticky="w", padx=(0, 12), pady=2)
+        ttk.Label(frame, text=label).pack(side="left")
+        f = EngField(frame, label, unit, width=width)
+        f.entry.pack(side="left", padx=4)
+        return f
+
+    def _collect_e712(self) -> E712Config:
+        """Собирает E712Config из полей (бросает ValueError при некорректном вводе)."""
+        addr = self.f_addr.get()
+        avg = self.f_avg.get()
+        cycle = self.f_cycle.get()
+        tbound = self.f_tbound.get()
+        vac = self.f_vac.get()
+        rb = self.f_rb.get()
+        uc = self.f_uc.get()
+        ug = self.f_ug.get()
+        vals = [addr, avg, cycle, tbound, vac, rb, uc, ug]
+        if any(v is None for v in vals):
+            raise ValueError("Заполните все поля паспорта Е7-12 корректно")
+        level = "x0.1" if self.level_var.get().startswith("x0.1") else "x1"
+        rng = self.range_var.get()
+        rng_val: object = rng if rng == "AUTO" else int(rng)
+        return E712Config(
+            gpibAddr=int(addr), level=level, range=rng_val, averages=int(avg),
+            cycleTime_s=float(cycle), timeBoundS_s=float(tbound), vacRms_V=float(vac),
+            rBias_ohm=float(rb), uC_rel=float(uc), uGAbs_S=float(ug))
+
+    def _refresh_diagnostics(self) -> None:
+        """τ=R·C и подавление 1 МГц апертурой (METHOD §5, §8)."""
+        try:
+            dut = self.state.current_dut()
+            rb = self.f_rb.get() or 0.0
+            c_tot = dut.c0_F + sum(br.c_F for br in dut.branches)
+            tau_rc = rb * c_tot
+            aperture = aperture_from_config(self.state.config)
+            supp = aperture_suppression(aperture)
+            self.diag_label.configure(text=(
+                f"τ = R·C ≈ {format_seconds(tau_rc)} (оценка RC заряда через DC-ветвь, §5; "
+                f"не гарантирует полного измерения перехода)\n"
+                f"Подавление 1 МГц апертурой |sin(πfT)/(πfT)| ≈ {supp:.3e} "
+                f"(T = {format_seconds(aperture)}, §8)\n"
+                f"Предел системы 200 В (§12): Е7-12 + источник + кабели + оснастка + DUT"))
+        except Exception:  # noqa: BLE001 — диагностика не должна ломать UI
+            self.diag_label.configure(text="")
+
+    # ------------------------------ выполнение ------------------------------
+
+    def _start(self) -> None:
+        try:
+            e712 = self._collect_e712()
+            validate_e712(e712)
+            cfg = self.state.config
+            if cfg.protocol != "aperture_charge":
+                raise ValueError("Совмещённый опыт QS+HF требует протокол B "
+                                 "(aperture_charge) — METHOD §3")
+            validate_config(cfg)
+        except (ValueError, TypeError) as e:
+            from tkinter import messagebox
+            messagebox.showerror("QSCV+HF", str(e))
+            return
+        self.state.e712 = e712
+        self.run_button.configure(state="disabled")
+        self.stop_button.configure(state="normal")
+        self.stop_event.clear()
+        self._progress_count = 0
+        n_steps = max(1, round(abs(cfg.vEnd_V - cfg.vStart_V) / cfg.vStep_V))
+        self._total_steps = n_steps * len(cfg.directions) * cfg.cycles
+        self.progress.configure(value=0)
+
+        def progress_cb(msg: str) -> bool:
+            self.queue.put(("progress", msg))
+            return not self.stop_event.is_set()
+
+        def worker() -> None:
+            try:
+                runs = execute_measurement(cfg, self.state.current_dut(), seed=31,
+                                           progress=progress_cb, e712=e712)
+                self.queue.put(("done", runs))
+            except Exception as e:  # noqa: BLE001 — ошибка в поток попадает в UI
+                self.queue.put(("error", f"{type(e).__name__}: {e}"))
+
+        self.worker = threading.Thread(target=worker, daemon=True)
+        self.worker.start()
+        self._poll()
+        self.app.status("Совмещённый опыт QS+HF запущен (симуляция)", "info")
+
+    def _stop(self) -> None:
+        self.stop_event.set()
+        self.app.status("Остановка по кнопке «Стоп»…", "warn")
+
+    def _poll(self) -> None:
+        try:
+            while True:
+                kind, payload = self.queue.get_nowait()
+                if kind == "progress":
+                    self._progress_count += 1
+                    self.progress.configure(
+                        value=100 * min(self._progress_count, self._total_steps)
+                        / max(1, self._total_steps))
+                    self.progress_label.configure(text=payload)
+                elif kind == "done":
+                    self._finish(payload)
+                elif kind == "error":
+                    from tkinter import messagebox
+                    self.run_button.configure(state="normal")
+                    self.stop_button.configure(state="disabled")
+                    messagebox.showerror("QSCV+HF", payload)
+                    self.app.status("Ошибка совмещённого опыта", "fail")
+                    return
+        except queue.Empty:
+            pass
+        self.app.after(120, self._poll)
+
+    def _finish(self, runs: List[RunResult]) -> None:
+        self.run_button.configure(state="normal")
+        self.stop_button.configure(state="disabled")
+        self.progress.configure(value=100)
+        hf_runs = [r for r in runs if r.hfCurve]
+        self.state.runs = runs
+        if not hf_runs:
+            self.progress_label.configure(text="HF-записей нет")
+            return
+        self.run_selector.configure(values=[r.label for r in hf_runs])
+        self.run_selector.current(0)
+        self._show_run()
+        n_hf = sum(len(st.hf or []) for r in runs for st in r.steps)
+        self.progress_label.configure(
+            text=f"Готово: прогонов {len(runs)}, HF-записей {n_hf}")
+        self.app.status(f"Совмещённый опыт выполнен: HF-записей {n_hf}", "ok")
+
+    def _current_hf_run(self) -> Optional[RunResult]:
+        labels = [r.label for r in self.state.runs if r.hfCurve]
+        if not labels:
+            return None
+        idx = max(0, self.run_selector.current())
+        hf_runs = [r for r in self.state.runs if r.hfCurve]
+        return hf_runs[min(idx, len(hf_runs) - 1)]
+
+    def _show_run(self) -> None:
+        run = self._current_hf_run()
+        if run is None:
+            return
+        rows: List[Tuple] = []
+        tags: List[str] = []
+        for st in run.steps:
+            if not st.hf:
+                continue
+            c_mean = sum(r.cP_F for r in st.hf) / len(st.hf)
+            g_mean = sum(r.g_S for r in st.hf) / len(st.hf)
+            all_inside = all(r.insidePlateau for r in st.hf)
+            rows.append((
+                st.step, "прямой" if st.direction == "forward" else "обратный",
+                f"{st.vSourceBefore_V if st.vSourceBefore_V is not None else st.vBefore_V:.4g}"
+                f"→{st.vSourceAfter_V if st.vSourceAfter_V is not None else st.vAfter_V:.4g}",
+                f"{st.vBefore_V:.5g}→{st.vAfter_V:.5g}",
+                format_sci(st.iBiasAfter_A or 0.0, 2),
+                format_farads(st.cSec_F), format_farads(c_mean),
+                format_sci(g_mean, 2), format_sci(st.hf[0].vdcDiff_V, 2),
+                "на плато" if all_inside else "ВНЕ ПЛАТО",
+            ))
+            flags = set(st.flags)
+            tags.append("fail" if not all_inside or "HF_DC_MISMATCH" in flags
+                        else ("warn" if flags - {"HF_NOT_ON_PLATEAU", "HF_DC_MISMATCH",
+                                                 "RC_INITIAL_GAP_SIGNIFICANT"} else "ok"))
+        self.table.set_rows(rows, tags)
+        # Совместные кривые: C_sec (середины) + Cp (плато) + Gp
+        self.plot.clear()
+        for direction, color, csec_color in (("forward", COLOR_OK, "#059669"),
+                                             ("reverse", COLOR_WARN, "#D97706")):
+            pts = [(p.vMid_V, p.cSec_F) for p in run.cvCurve if p.direction == direction]
+            self.plot.add_series(f"C_sec ({'прямой' if direction == 'forward' else 'обратный'})",
+                                 [p[0] for p in pts], [p[1] for p in pts],
+                                 color=csec_color, style="line")
+            hpts = [(p.vdc_V, p.cP_F) for p in run.hfCurve if p.direction == direction]
+            self.plot.add_series(f"Cp 1 МГц ({'прямой' if direction == 'forward' else 'обратный'})",
+                                 [p[0] for p in hpts], [p[1] for p in hpts],
+                                 color="#7C3AED", style="scatter")
+        self.gplot.clear()
+        for direction in ("forward", "reverse"):
+            hpts = [(p.vdc_V, p.g_S) for p in run.hfCurve if p.direction == direction]
+            self.gplot.add_series(f"Gp ({'прямой' if direction == 'forward' else 'обратный'})",
+                                  [p[0] for p in hpts], [p[1] for p in hpts],
+                                  color="#7C3AED", style="bar")
+
+    # ------------------------------ экспорт ------------------------------
+
+    def _save_dialog(self, default_name: str, ext: str) -> Optional[Path]:
+        from tkinter import filedialog
+        fname = filedialog.asksaveasfilename(
+            defaultextension=ext, initialfile=default_name,
+            filetypes=[(ext.upper().lstrip("."), f"*{ext}"), ("Все файлы", "*.*")])
+        return Path(fname) if fname else None
+
+    def _export_hf(self) -> None:
+        run = self._current_hf_run()
+        if run is None:
+            from tkinter import messagebox
+            messagebox.showinfo("QSCV+HF", "Сначала выполните совмещённый опыт")
+            return
+        path = self._save_dialog("hf.csv", ".csv")
+        if path:
+            path.write_text(hf_csv(run), encoding="utf-8")
+            self.app.status(f"hf.csv записан: {path}", "ok")
+
+    def _export_acq(self) -> None:
+        run = self._current_hf_run()
+        if run is None:
+            from tkinter import messagebox
+            messagebox.showinfo("QSCV+HF", "Сначала выполните совмещённый опыт")
+            return
+        path = self._save_dialog("acquisition.csv", ".csv")
+        if path:
+            path.write_text(journal_csv(run, "qscv_final_hf"), encoding="utf-8")
+            self.app.status(f"acquisition.csv записан: {path}", "ok")
+
+    def _export_joint(self) -> None:
+        run = self._current_hf_run()
+        if run is None:
+            from tkinter import messagebox
+            messagebox.showinfo("QSCV+HF", "Сначала выполните совмещённый опыт")
+            return
+        path = self._save_dialog("joint_records.csv", ".csv")
+        if path:
+            path.write_text(joint_csv(run), encoding="utf-8")
+            self.app.status(f"joint_records.csv записан: {path}", "ok")
+
+    def _export_kop(self) -> None:
+        try:
+            e712 = self._collect_e712()
+        except ValueError as e:
+            from tkinter import messagebox
+            messagebox.showerror("QSCV+HF", str(e))
+            return
+        run = self._current_hf_run()
+        if run is None:
+            from tkinter import messagebox
+            messagebox.showinfo("QSCV+HF", "Сначала выполните совмещённый опыт")
+            return
+        steps = [(st.direction, st.step,
+                  st.vSourceAfter_V if st.vSourceAfter_V is not None else st.vAfter_V,
+                  e712.averages) for st in run.steps if st.hf]
+        path = self._save_dialog("e712_kop.log", ".log")
+        if path:
+            path.write_text(e712_kop_log(e712, steps), encoding="utf-8")
+            self.app.status(f"КОП-журнал Е7-12 записан: {path}", "ok")
+
+    def refresh(self) -> None:
+        self._refresh_diagnostics()
+        self._show_run()
+
+
 # ============================== Панели GUI: часть 2 ==============================
 # Измерение (§7), Результаты (§8–12), SCPI, Анализ (порт qscv_final),
 # Журнал (§13), Справочник (§2–3, §8–11, §14).
@@ -5988,6 +6994,7 @@ class AppState:
         self.verification: Optional[VerificationResult] = None
         self.analysis: Optional[AnalyzeResult] = None
         self.verification_request = VerificationRequest()
+        self.e712 = E712Config()  # паспорт Е7-12 (ВЧ C-V, совмещённый опыт QS+HF)
         self.imported_csv_text = ""
         self.visa = VisaInstrument("GPIB0::17::INSTR")
         self.config_path = config_path or (Path(__file__).parent / CONFIG_FILENAME)
@@ -6003,6 +7010,14 @@ class AppState:
             "instrument": self.instrument.__dict__,
             "config": _config_to_dict(self.config),
             "dut_label": self.dut_label,
+            "e712": {
+                "gpibAddr": self.e712.gpibAddr, "level": self.e712.level,
+                "range": self.e712.range if self.e712.range == "AUTO" else int(self.e712.range),
+                "averages": self.e712.averages, "cycleTime_s": self.e712.cycleTime_s,
+                "timeBoundS_s": self.e712.timeBoundS_s, "vacRms_V": self.e712.vacRms_V,
+                "rBias_ohm": self.e712.rBias_ohm,
+                "uC_rel": self.e712.uC_rel, "uGAbs_S": self.e712.uGAbs_S,
+            },
             "verification_request": {
                 "refType": self.verification_request.refType,
                 "cRef_F": self.verification_request.cRef_F,
@@ -6038,6 +7053,19 @@ class AppState:
             self.config = cfg
             if data.get("dut_label") in DUT_PRESETS:
                 self.dut_label = data["dut_label"]
+            e7 = data.get("e712", {})
+            if e7:
+                self.e712.gpibAddr = int(e7.get("gpibAddr", 1))
+                self.e712.level = str(e7.get("level", "x0.1"))
+                rng = e7.get("range", "AUTO")
+                self.e712.range = rng if rng == "AUTO" else int(rng)
+                self.e712.averages = int(e7.get("averages", 1))
+                self.e712.cycleTime_s = float(e7.get("cycleTime_s", 0.3))
+                self.e712.timeBoundS_s = float(e7.get("timeBoundS_s", 0.05))
+                self.e712.vacRms_V = float(e7.get("vacRms_V", 0.1))
+                self.e712.rBias_ohm = float(e7.get("rBias_ohm", 20000.0))
+                self.e712.uC_rel = float(e7.get("uC_rel", 1e-4))
+                self.e712.uGAbs_S = float(e7.get("uGAbs_S", 1e-10))
             vr = data.get("verification_request", {})
             if vr:
                 self.verification_request.refType = vr.get("refType", "rc")
@@ -6060,7 +7088,7 @@ class App:
     """Главное окно: Notebook с вкладками, строка состояния, меню."""
 
     TAB_ORDER = ["equipment", "passport", "ff", "verification", "measurement",
-                 "results", "scpi", "analysis", "journal", "reference"]
+                 "hfcv", "results", "scpi", "analysis", "journal", "reference"]
 
     def __init__(self, root):
         import tkinter as tk
@@ -6100,6 +7128,7 @@ class App:
         self.ff_tab = FfTab(self.notebook, self)
         self.verification_tab = VerificationTab(self.notebook, self)
         self.measurement_tab = MeasurementTab(self.notebook, self)
+        self.hf_tab = HfTab(self.notebook, self)
         self.results_tab = ResultsTab(self.notebook, self)
         self.scpi_tab = ScpiTab(self.notebook, self)
         self.analysis_tab = AnalysisTab(self.notebook, self)
@@ -6108,7 +7137,8 @@ class App:
         self.tabs = {
             "equipment": self.equipment_tab, "passport": self.passport_tab,
             "ff": self.ff_tab, "verification": self.verification_tab,
-            "measurement": self.measurement_tab, "results": self.results_tab,
+            "measurement": self.measurement_tab, "hfcv": self.hf_tab,
+            "results": self.results_tab,
             "scpi": self.scpi_tab, "analysis": self.analysis_tab,
             "journal": self.journal_tab, "reference": self.reference_tab,
         }
@@ -6192,15 +7222,21 @@ def run_gui() -> int:
 # ============================== CLI: офлайн-демонстрация ==============================
 
 def run_demo(output: Path, dut_label: str = "demo_qscv",
-             cfg: Optional[MeasurementConfig] = None) -> int:
+             cfg: Optional[MeasurementConfig] = None,
+             e712: Optional[E712Config] = None) -> int:
     """Полный офлайн-прогон: измерение → верификация → журнал/экспорт/SCPI.
 
+    При e712 != None — совмещённый опыт QS+HF (METHOD.pdf): HF-записи Е7-12
+    (CG, 1 МГц) на плато шагов, hf.csv (§11), acquisition с --derive-voltage,
+    joint_records.csv (§9) и КОП-журнал Е7-12.
     Проверяет весь конвейер без GUI (для тестирования и пакетной обработки)."""
     output.mkdir(parents=True, exist_ok=True)
     state = AppState(output / "demo_config.json")
     if cfg is None:
         cfg = state.config
     dut = DUT_PRESETS.get(dut_label, DUT_PRESETS["demo_qscv"])
+    if e712 is not None:
+        validate_e712(e712)
 
     print(f"QSCV B2910BL — офлайн-прогон (симуляция), DUT: {dut.label}")
     print(f"Протокол: {cfg.protocol}, {cfg.vStart_V:g}…{cfg.vEnd_V:g} В, шаг {cfg.vStep_V:g} В, "
@@ -6221,7 +7257,7 @@ def run_demo(output: Path, dut_label: str = "demo_qscv",
 
     # --- Измерение ---
     t0 = time.time()
-    runs = execute_measurement(cfg, dut, seed=31)
+    runs = execute_measurement(cfg, dut, seed=31, e712=e712)
     dt = time.time() - t0
     n_steps = sum(len(r.steps) for r in runs)
     print(f"Измерение: {len(runs)} прогонов, {n_steps} шагов за {dt:.2f} с")
@@ -6235,6 +7271,19 @@ def run_demo(output: Path, dut_label: str = "demo_qscv",
             journal_csv(run, "qscv_final"), encoding="utf-8")
         (output / f"metadata_{run.id}.json").write_text(journal_metadata(run),
                                                         encoding="utf-8")
+        if e712 is not None and run.hfCurve:
+            # METHOD §11: hf.csv (строка на HF-измерение) + acquisition с
+            # --derive-voltage + joint_records (§9) + КОП-журнал Е7-12
+            (output / f"hf_{safe}.csv").write_text(hf_csv(run), encoding="utf-8")
+            (output / f"acquisition_derive_{safe}.csv").write_text(
+                journal_csv(run, "qscv_final_hf"), encoding="utf-8")
+            (output / f"joint_records_{safe}.csv").write_text(
+                joint_csv(run), encoding="utf-8")
+            kop_steps = [(st.direction, st.step,
+                          st.vSourceAfter_V if st.vSourceAfter_V is not None else st.vAfter_V,
+                          e712.averages) for st in run.steps if st.hf]
+            (output / f"e712_kop_{safe}.log").write_text(
+                e712_kop_log(e712, kop_steps), encoding="utf-8")
     (output / "steps.csv").write_text(steps_csv(runs), encoding="utf-8")
     script, _cmds, _notes = generate_scpi(cfg, protocol=cfg.protocol,
                                           direction="forward", include_reverse=True)
@@ -6276,6 +7325,26 @@ def run_demo(output: Path, dut_label: str = "demo_qscv",
         if len(run.steps) > 4:
             print(f"    … ещё {len(run.steps) - 4} шагов")
     print(f"\nПары прямой/обратный: {len(analysis.pairs)}")
+
+    # --- Сводка ВЧ C-V (Е7-12) ---
+    if e712 is not None:
+        for run in runs:
+            if not run.hfCurve:
+                continue
+            n_hf = sum(len(st.hf or []) for st in run.steps)
+            inside = sum(1 for p in run.hfCurve if p.insidePlateau)
+            print(f"\nВЧ C-V (Е7-12, CG, 1 МГц) — {run.label}: "
+                  f"{n_hf} HF-записей, точек на плато {inside}/{len(run.hfCurve)}")
+            print(f"  R DC-ветви = {format_ohms(e712.rBias_ohm)}; "
+                  f"реконструкция V_DUT = V_S − R·I_bias (§11)")
+            for p in run.hfCurve[:4]:
+                print(f"    V_DUT = {p.vdc_V:+.5g} В: Cp = {format_farads(p.cP_F)}, "
+                      f"Gp = {format_sci(p.g_S, 3)} См, "
+                      f"{'плато' if p.insidePlateau else 'ВНЕ ПЛАТО'}")
+            if len(run.hfCurve) > 4:
+                print(f"    … ещё {len(run.hfCurve) - 4} точек")
+        print("\n  Кривые C_sec и Cp НЕ приравниваются (METHOD §9): их разность — "
+              "не заряд ловушек без модели соответствующей физической задачи.")
     if analysis.errors:
         print("Замечания анализа:")
         for e in analysis.errors[:10]:
@@ -6309,6 +7378,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="фемтофарадный пресет для --demo")
     parser.add_argument("--no-gui", action="store_true",
                         help="не запускать GUI (совместно с --demo)")
+    parser.add_argument("--hf", action="store_true",
+                        help="совмещённый опыт QS+HF (Е7-12, CG, 1 МГц) для --demo: "
+                             "hf.csv (METHOD §11), acquisition с --derive-voltage, "
+                             "joint_records.csv (§9), КОП-журнал Е7-12")
+    parser.add_argument("--e712-addr", type=int, default=1, metavar="N",
+                        help="КОП-адрес Е7-12 (1..30, по умолчанию 1)")
+    parser.add_argument("--e712-level", default="x0.1", choices=["x0.1", "x1"],
+                        help="уровень тест-сигнала Е7-12 (по умолчанию x0.1)")
+    parser.add_argument("--e712-range", default="AUTO",
+                        choices=["AUTO", "1", "2", "3", "4", "5"],
+                        help="предел Е7-12 (по умолчанию АВТ)")
+    parser.add_argument("--e712-avg", type=int, default=1, metavar="N",
+                        help="усреднение Е7-12: ЗАП-запусков на плато (по умолчанию 1)")
+    parser.add_argument("--r-bias-ohm", type=float, default=20000.0, metavar="R",
+                        help="сопротивление DC-ветви штатного входа Е7-12 "
+                             "(METHOD §2/§11, по умолчанию 20000)")
     args = parser.parse_args(argv)
 
     if args.demo is not None:
@@ -6320,7 +7405,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     cfg = preset_cfg
                     dut = FF_DUT_OF_PRESET.get(key, dut)
                     break
-        return run_demo(Path(args.demo), dut_label=dut, cfg=cfg)
+        e712 = None
+        if args.hf:
+            e712 = E712Config(
+                gpibAddr=args.e712_addr, level=args.e712_level,
+                range=("AUTO" if args.e712_range == "AUTO" else int(args.e712_range)),
+                averages=args.e712_avg, rBias_ohm=args.r_bias_ohm)
+        return run_demo(Path(args.demo), dut_label=dut, cfg=cfg, e712=e712)
     if args.no_gui:
         parser.print_help()
         return 0

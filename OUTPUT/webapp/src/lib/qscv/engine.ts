@@ -14,6 +14,9 @@ import type {
   AnalyzeOptions,
   Direction,
   DutModel,
+  E712Config,
+  HfCurvePoint,
+  HfRecord,
   MeasurementConfig,
   RunResult,
   StepResult,
@@ -23,7 +26,9 @@ import type {
   VerificationResult,
   CvPoint,
 } from "./types";
+import { E712_FREQUENCY_HZ } from "./types";
 import {
+  fastCapacitance,
   fastCharge,
   didtAt,
   relaxState,
@@ -34,6 +39,12 @@ import {
   type WalkRange,
 } from "./model";
 import { apertureFromConfig, apertureTimes, gauss, mulberry32, pickRange, smuNoiseConfig } from "./smu";
+import {
+  biasEndpoint,
+  hfAdmittance,
+  quantize5,
+  validateE712,
+} from "./e712";
 import { analyseStep, type StepAnalysisInput, type StepAnalysisOutput } from "./analysis";
 import { formatCoulombs, formatSeconds } from "./format";
 
@@ -193,13 +204,29 @@ export interface EngineResult {
  * Выполнение последовательности (§7): циклы × направления × шаги.
  * Состояние DUT переносится непрерывно; остановка §7.3 прекращает выполнение
  * всех последующих шагов.
+ *
+ * Совмещённый опыт QS+HF (METHOD.pdf): при e712 ≠ null на каждом плато шага
+ * выполняются HF-измерения Е7-12 (CG, 1 МГц): записи с окнами на плато,
+ * реконструкция концов шага V_DUT = V_S − R·I_bias (§11 --derive-voltage),
+ * состояние ветвей релаксирует и через выдержку плато.
+ * QS-часть — та же точная аналитика (ideal 4-проводное измерение);
+ * влияние 20 кОм — в реконструкции концов и диагностике τ=RC (§2, §5).
  */
 export function executeMeasurement(
   cfg: MeasurementConfig,
   dut: DutModel,
   seed = 31,
+  e712?: E712Config | null,
 ): RunResult[] {
   validateConfig(cfg);
+  if (e712) {
+    validateE712(e712);
+    if (cfg.protocol !== "aperture_charge") {
+      throw new Error(
+        "Совмещённый опыт QS+HF требует протокол B (aperture_charge): несколько апертурных средних на шаг (METHOD §3)",
+      );
+    }
+  }
   const rng = mulberry32(seed);
   const noise = smuNoiseConfig(cfg);
   const aperture = apertureFromConfig(cfg);
@@ -287,6 +314,7 @@ export function executeMeasurement(
       deadTime_s: cfg.trigInterval_s - aperture,
     },
     createdAt: new Date().toISOString(),
+    ...(e712 ? { hfCurve: [] as HfCurvePoint[], rBias_ohm: e712.rBias_ohm } : {}),
   });
 
   /** Один шаг перехода vPrev → vNext. Возвращает шаг, состояние после и причину остановки. */
@@ -573,12 +601,107 @@ export function executeMeasurement(
         const isFirstOverall = executedSteps === 0;
         // §7.1/§7.3: первый шаг ветви без отдельной подготовки — false (история разворота).
         const preSettled = isFirstOverall ? prebiasConfirmed : k > 0;
+        const stateBefore = state;
         const { step, stateAfter, stop } = runStep(direction, k, vPrev, vNext, preSettled);
         state = stateAfter;
         if (!run) {
           run = makeRun(direction, cycle);
           runs.push(run);
         }
+
+        // ---- Совмещённый опыт QS+HF (METHOD.pdf): HF на плато шага ----
+        if (e712) {
+          const R = e712.rBias_ohm;
+          const nHf = Math.max(1, Math.round(e712.averages));
+          const tHold = 2 * e712.timeBoundS_s + nHf * e712.cycleTime_s;
+          // Концы шага (§11 --derive-voltage): V_DUT = V_S − R·I_bias
+          const epBefore = biasEndpoint(dut, stateBefore.x, vPrev, R);
+          const epAfter = biasEndpoint(dut, stateAfter.x, vNext, R);
+          // Выдержка плато: ветви релаксируют и во время HF-измерений
+          const statePlateau = relaxState(stateAfter, vNext, tHold, dut);
+          const epHf = biasEndpoint(dut, statePlateau.x, vNext, R);
+          const omega = 2 * Math.PI * E712_FREQUENCY_HZ;
+          const plateauStart = Math.max(winB[N - 1], cfg.tranDelay_s + cfg.tranTime_s);
+          const plateauEnd = plateauStart + tHold;
+          // По одной записи на цикл ЗАП (§9: несколько HF-записей на шаг)
+          const records: HfRecord[] = [];
+          for (let n = 0; n < nHf; n++) {
+            const wStart = plateauStart + e712.timeBoundS_s + n * e712.cycleTime_s;
+            const wEnd = wStart + e712.cycleTime_s;
+            const insidePlateau =
+              wStart - e712.timeBoundS_s >= plateauStart - 1e-12 &&
+              wEnd + e712.timeBoundS_s <= plateauEnd + 1e-12;
+            // Чтение Е7-12 (симуляция): шум + квантование 5 значащих цифр
+            const Y = hfAdmittance(dut, epHf.vDut_V, omega);
+            const gQ = quantize5(Y.g_S + gauss(rng) * e712.uGAbs_S);
+            const cQ = quantize5(Y.cP_F * (1 + gauss(rng) * e712.uC_rel));
+            records.push({
+              run: run.label,
+              direction,
+              step: k,
+              start_s: wStart,
+              end_s: wEnd,
+              plateauStart_s: plateauStart,
+              plateauEnd_s: plateauEnd,
+              frequency_Hz: E712_FREQUENCY_HZ,
+              g_S: gQ,
+              b_S: omega * cQ,
+              vacRms_V: e712.vacRms_V,
+              vdc_V: epHf.vDut_V,
+              cP_F: cQ,
+              insidePlateau,
+              vdcDiff_V: epHf.vDut_V - epAfter.vDut_V,
+            });
+          }
+          step.hf = records;
+          step.vSourceBefore_V = vPrev;
+          step.vSourceAfter_V = vNext;
+          step.iBiasBefore_A = epBefore.iBias_A;
+          step.iBiasAfter_A = epAfter.iBias_A;
+          step.rBias_ohm = R;
+          if (R > 0) {
+            // §11: напряжения — реальные установившиеся напряжения DUT
+            step.vBefore_V = epBefore.vDut_V;
+            step.vAfter_V = epAfter.vDut_V;
+            const dvDut = epAfter.vDut_V - epBefore.vDut_V;
+            step.dv_V = dvDut;
+            step.vMid_V = (epBefore.vDut_V + epAfter.vDut_V) / 2;
+            if (dvDut !== 0) {
+              step.cSec_F = step.qCorrected_C / dvDut;
+              step.uC_F = step.uQ_C / Math.abs(dvDut);
+            }
+          }
+          const stepFlags = new Set(step.flags);
+          if (records.some((r) => !r.insidePlateau)) stepFlags.add("HF_NOT_ON_PLATEAU");
+          const vdcDiff = records.length > 0 ? records[0].vdcDiff_V : 0;
+          if (Math.abs(vdcDiff) > 0.01 * Math.max(Math.abs(step.dv_V), 1e-3)) {
+            stepFlags.add("HF_DC_MISMATCH");
+          }
+          // §5: τ = R·C — доля заряда ступени до первой апертуры идеальной RC
+          let cTot = fastCapacitance(step.vMid_V, dut);
+          for (const br of dut.branches) cTot += br.c_F;
+          const tauRC = R * cTot;
+          if (winA[0] > 0 && tauRC > 0) {
+            const missedFrac = -Math.expm1(-winA[0] / tauRC); // 1 − e^(−a1/τ)
+            if (missedFrac > (cfg.convergencePct / 100)) {
+              stepFlags.add("RC_INITIAL_GAP_SIGNIFICANT");
+            }
+          }
+          step.flags = Array.from(stepFlags);
+          // Состояние на следующий шаг — после выдержки плато
+          state = statePlateau;
+          const cMean = records.reduce((s, r) => s + r.cP_F, 0) / records.length;
+          const gMean = records.reduce((s, r) => s + r.g_S, 0) / records.length;
+          run.hfCurve!.push({
+            vdc_V: epHf.vDut_V,
+            cP_F: cMean,
+            g_S: gMean,
+            direction,
+            insidePlateau: records.every((r) => r.insidePlateau),
+            usable: step.preSettled && step.usableForPair && records.every((r) => r.insidePlateau),
+          });
+        }
+
         run.steps.push(step);
         run.cvCurve.push({
           vMid_V: step.vMid_V,

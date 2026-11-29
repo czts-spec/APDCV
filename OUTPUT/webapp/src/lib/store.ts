@@ -9,19 +9,21 @@ import type {
   AnalyzeOptions,
   AnalyzeResult,
   DutModel,
+  E712Config,
   InstrumentPassport,
   MeasurementConfig,
   RunResult,
   VerificationRequest,
   VerificationResult,
 } from "@/lib/qscv/types";
-import { DEFAULT_CONFIG, DEFAULT_INSTRUMENT, DUT_PRESETS } from "@/lib/qscv/types";
+import { DEFAULT_CONFIG, DEFAULT_E712, DEFAULT_INSTRUMENT, DUT_PRESETS } from "@/lib/qscv/types";
 
 export type TabId =
   | "equipment"
   | "passport"
   | "verification"
   | "measurement"
+  | "hfcv"
   | "results"
   | "analysis"
   | "journal"
@@ -47,6 +49,7 @@ interface QscvState {
   instrument: InstrumentPassport;
   config: MeasurementConfig;
   dutLabel: string;
+  e712: E712Config; // паспорт Е7-12 (ВЧ C–V, совмещённый опыт QS+HF)
 
   // результаты
   runs: RunResult[]; // последние прогоны (fwd, rev, ...)
@@ -62,6 +65,7 @@ interface QscvState {
   setInstrument: (p: InstrumentPassport) => void;
   setConfig: (c: MeasurementConfig) => void;
   setDutLabel: (l: string) => void;
+  setE712: (e: E712Config) => void;
   setRuns: (r: RunResult[]) => void;
   setVerification: (v: VerificationResult | null) => void;
   setAnalysis: (a: AnalyzeResult | null) => void;
@@ -75,6 +79,7 @@ export const useQscvStore = create<QscvState>((set) => ({
   instrument: DEFAULT_INSTRUMENT,
   config: DEFAULT_CONFIG,
   dutLabel: "demo_qscv",
+  e712: DEFAULT_E712,
   runs: [],
   allRuns: [],
   verification: null,
@@ -85,6 +90,7 @@ export const useQscvStore = create<QscvState>((set) => ({
   setInstrument: (p) => set({ instrument: p }),
   setConfig: (c) => set({ config: c }),
   setDutLabel: (l) => set({ dutLabel: l }),
+  setE712: (e) => set({ e712: e }),
   setRuns: (r) => set({ runs: r }),
   setVerification: (v) => set({ verification: v }),
   setAnalysis: (a) => set({ analysis: a }),

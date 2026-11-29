@@ -40,6 +40,70 @@ export const DEFAULT_INSTRUMENT: InstrumentPassport = {
   notes: "",
 };
 
+// ============================== Е7-12 (ВЧ C–V, METHOD.pdf) ==============================
+
+/**
+ * Паспорт Е7-12 — только адресация и режим CG
+ * (E712_GUI_v1_5_0.py: DEFAULT_GPIB_ADDR, табл. 5/6, ТО 2.724.011).
+ *
+ * Смещение от Е7-12 НИКОГДА не используется: байты групп 0x4_/0x5_/0x6_/0x7_
+ * (вид смещения и его разряды) запрещены на уровне драйвера; смещение подаёт
+ * B2910BL через штатный вход Е7-12 (METHOD §2, 20 кОм в DC-ветви).
+ * Коррекция электрической длины фикстуры — штатная в Е7-12 (повторно не вычитаем, §10).
+ */
+export type E712Level = "x0.1" | "x1"; // 0x10 (0.1 В) / 0x14 (1.0 В)
+export type E712Range = "AUTO" | 1 | 2 | 3 | 4 | 5; // 0x20 / 0x2E…0x2A
+
+export interface E712Config {
+  gpibAddr: number; // КОП-адрес 1..30 (по умолчанию 1)
+  level: E712Level; // уровень тест-сигнала
+  range: E712Range; // предел измерения (АВТ по умолчанию)
+  averages: number; // усреднение: GET-запусков на плато (1..100)
+  cycleTime_s: number; // паспортное время цикла Е7-12, 0.15…0.5 с (ТО)
+  timeBoundS_s: number; // граница ошибки синхронизации (--time-bound-s), с
+  vacRms_V: number; // действительное (или обоснованное) Vac на DUT, В (§11)
+  rBias_ohm: number; // 20 кОм — последовательное сопротивление DC-ветви штатного входа (§2, §11)
+  // Шумовая модель Е7-12 (ВХОДНЫЕ ДАННЫЕ СИМУЛЯЦИИ, не паспортные значения):
+  uC_rel: number; // относительная неопределённость Cp
+  uGAbs_S: number; // абсолютная неопределённость Gp, См
+}
+
+export const DEFAULT_E712: E712Config = {
+  gpibAddr: 1,
+  level: "x0.1",
+  range: "AUTO",
+  averages: 1,
+  cycleTime_s: 0.3,
+  timeBoundS_s: 0.05,
+  vacRms_V: 0.1,
+  rBias_ohm: 20000,
+  uC_rel: 1e-4,
+  uGAbs_S: 1e-10,
+};
+
+/** Частота тест-сигнала Е7-12 (ТО п.2.1, E712_GUI_v1_5_0.py: FREQ). */
+export const E712_FREQUENCY_HZ = 1_000_000;
+
+/** Одна HF-запись (METHOD §11, hf.csv): строка на HF-измерение. */
+export interface HfRecord {
+  run: string; // метка прогона
+  direction: Direction;
+  step: number;
+  start_s: number; // окно HF на шкале шага (от начала перехода), с
+  end_s: number;
+  plateauStart_s: number; // фактические границы плато, с
+  plateauEnd_s: number;
+  frequency_Hz: number;
+  g_S: number; // Gp — параллельная проводимость (после штатных коррекций, §11)
+  b_S: number; // ω·Cp > 0 — положительная B для ёмкости (§9)
+  vacRms_V: number;
+  vdc_V: number; // V_DUT на плато (реконструкция V_S − R·I_bias, §11)
+  // Служебные поля (в hf.csv НЕ экспортируются):
+  cP_F: number; // Cp = B/ω — для отображения
+  insidePlateau: boolean; // окно ± timeBound лежит на плато (§9)
+  vdcDiff_V: number; // диагностика: vdc − v_after_DUT (§9 «разность DC»)
+}
+
 // ============================== Модель DUT (симуляция) ==============================
 // Пассивная линейная модель PHYSICAL_OBSERVER: параллельные ветви
 //   C0 (быстрая, Q_fast = C0·V)  ||  G (утечка, i = G·V)
@@ -314,6 +378,16 @@ export interface StepResult {
   gaps_s: [number, number][]; // промежутки [l, r] (от 0 до первой, между, после последней)
   gapDuration_s: number;
 
+  // Совмещённый опыт QS+HF (METHOD §11 --derive-voltage):
+  // vBefore/vAfter — реальные установившиеся напряжения DUT (V_S − R·I_bias);
+  // ниже — исходные данные реконструкции (vsource/ibias на концах шага).
+  vSourceBefore_V?: number; // V_S до шага (выход B2910BL)
+  vSourceAfter_V?: number;
+  iBiasBefore_A?: number; // установившийся DC-ток через R = 20 кОм до/после шага
+  iBiasAfter_A?: number;
+  rBias_ohm?: number; // сопротивление DC-ветви (отсутствует = без реконструкции)
+  hf?: HfRecord[]; // HF-измерения на плато шага (Е7-12, CG)
+
   // Непосредственно измеренное / рассчитанное из данных (§13)
   qObs_C: number; // ΔQ_obs = Σ (Ī_j − L_j)(b_j − a_j)
   uQ_C: number; // u(Q_obs) по §12
@@ -365,6 +439,16 @@ export interface CvPoint {
   usable: boolean;
 }
 
+/** Точка ВЧ C–V (Е7-12): Cp‖Gp на плато шага, относится к V_after (METHOD §4). */
+export interface HfCurvePoint {
+  vdc_V: number; // V_DUT на плато (реконструкция)
+  cP_F: number; // Cp = B/ω
+  g_S: number; // Gp
+  direction: Direction;
+  insidePlateau: boolean; // окно HF на плато (§9)
+  usable: boolean; // preSettled && insidePlateau && нет стоп-флагов
+}
+
 export interface RunResult {
   id: string;
   label: string;
@@ -378,6 +462,9 @@ export interface RunResult {
   stopReason: string | null;
 
   cvCurve: CvPoint[];
+  // ВЧ C–V (Е7-12) — при совмещённом опыте QS+HF
+  hfCurve?: HfCurvePoint[];
+  rBias_ohm?: number; // 20 кОм DC-ветви штатного входа Е7-12 (METHOD §2)
   // Энергия за прогон (§10)
   wPortTotal_J: number;
   dUTotal_J: number;
@@ -538,7 +625,8 @@ export interface RunSummary {
   createdAt: string;
 }
 
-export type JournalFormat = "methodology" | "qscv_final";
+/** Формат журнала данных. */
+export type JournalFormat = "methodology" | "qscv_final" | "qscv_final_hf";
 
 // ============================== Прочее ==============================
 
@@ -563,4 +651,8 @@ export const FLAG_DESCRIPTIONS: Record<string, string> = {
   MISSED_START: "§6: начальный импульс мог пройти до первой апертуры (потеря привязки)",
   INITIAL_GAP_PRESENT: "ненулевая задержка до первой апертуры",
   FIRST_STEP_DIAGNOSTIC: "§7.1: первый шаг — только диагностический",
+  RC_INITIAL_GAP_SIGNIFICANT:
+    "METHOD §5: τ=R·C (20 кОм в DC-ветви) — заметная доля заряда ступени проходит до первой апертуры",
+  HF_NOT_ON_PLATEAU: "METHOD §9: окно HF ± граница синхронизации не лежит на плато шага",
+  HF_DC_MISMATCH: "METHOD §9: разность DC (vdc HF против V_after QS) превышает допуск",
 };
