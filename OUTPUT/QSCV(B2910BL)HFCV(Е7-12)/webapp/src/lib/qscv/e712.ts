@@ -29,7 +29,7 @@
  * (METHOD §10: «Не следует повторно вычитать компенсированную оснастку»).
  */
 
-import { fastCapacitance } from "./model";
+import { fastCapacitance, breakdownCurrent } from "./model";
 import {
   E712_FREQUENCY_HZ,
   type Direction,
@@ -137,11 +137,17 @@ export interface HfAdmittance {
  * Малосигнальный адмитанс модели DUT на частоте ω в рабочей точке vD:
  *   Y(ω) = G + jω·C_fast(vD) + Σ_m jω·C_m/(1 + jω·τ_m)
  * — точный линейный анализ цепи (Cp — параллельный эквивалент, §9).
+ * G включает малосигнальную проводимость мягкого пробоя (ДЕМО защиты):
+ * d(i_bd)/dV = i_bd/bdWidth_V.
  * Сопротивление 20 кОм в DC-ветви в тракт 1 МГц НЕ входит (METHOD §2).
  */
 export function hfAdmittance(dut: DutModel, vD: number, omega: number): HfAdmittance {
   // Быстрая ветвь: jω·C_fast(vD)
-  let re = dut.g_S;
+  const gSmall =
+    dut.g_S + (dut.bdG_S > 0 && dut.bdStart_V > 0 && dut.bdWidth_V > 0
+      ? breakdownCurrent(vD, dut) / dut.bdWidth_V
+      : 0);
+  let re = gSmall;
   let im = omega * fastCapacitance(vD, dut);
   // Релаксационные ветви: jωC/(1 + jωτ) = (ω²Cτ + jωC)/(1 + (ωτ)²)
   // (Re → C/τ при ωτ ≫ 1 — размерность См; Im → ωC·(1+(ωτ)²)⁻¹)
@@ -164,10 +170,12 @@ export interface BiasEndpoint {
 
 /**
  * Установившаяся рабочая точка DUT при источнике vSource через R (METHOD §2, §11):
- *   iBias = G·vD + Σ_m C_m·(vD − x_m)/τ_m   (ёмкости в установившемся режиме
- *   не проводят: DC-ток дают только утечка и недорелаксировавшие ветви)
+ *   iBias = G·vD + i_bd(vD) + Σ_m C_m·(vD − x_m)/τ_m   (ёмкости в установившемся
+ *   режиме не проводят: DC-ток дают только утечка — в т.ч. мягкий пробой — и
+ *   недорелаксировавшие ветви)
  *   vD = vSource − R·iBias
- * Линейно по vD → прямое решение (без итераций). x_m — состояние ветвей.
+ * Линейно по vD без i_bd → прямое решение; член мягкого пробоя i_bd(vD) —
+ * неподвижная точка (сжимающее отображение: R·(di_bd/dV) ≪ 1+R·k), 12 итераций.
  */
 export function biasEndpoint(
   dut: DutModel,
@@ -183,10 +191,19 @@ export function biasEndpoint(
     k += br.c_F / br.tau_s;
     s -= (br.c_F * xm) / br.tau_s;
   }
-  // iBias = k·vD + s; vD = vSource − R·(k·vD + s) → vD·(1 + R·k) = vSource − R·s
+  // vD·(1 + R·k) = vSource − R·(s + i_bd(vD)) — итерации по i_bd
   const denom = 1 + rBias * k;
-  const vD = (vSource - rBias * s) / denom;
-  const iBias = k * vD + s;
+  let vD = (vSource - rBias * s) / denom;
+  for (let it = 0; it < 12; it++) {
+    const iBd = breakdownCurrent(vD, dut);
+    const vNext = (vSource - rBias * (s + iBd)) / denom;
+    if (Math.abs(vNext - vD) < 1e-15 * (1 + Math.abs(vD))) {
+      vD = vNext;
+      break;
+    }
+    vD = vNext;
+  }
+  const iBias = k * vD + s + breakdownCurrent(vD, dut);
   return { vSource_V: vSource, iBias_A: iBias, vDut_V: vD };
 }
 

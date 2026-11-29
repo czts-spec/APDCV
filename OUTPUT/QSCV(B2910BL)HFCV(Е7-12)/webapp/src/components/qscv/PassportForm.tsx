@@ -29,6 +29,8 @@ import { Separator } from "@/components/ui/separator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { NumField, PanelHeader, TimingDiagram, effectiveAperture } from "./shared";
+import { buildRampPlan } from "@/lib/qscv/protection";
+import { apertureTimes } from "@/lib/qscv/smu";
 
 const CURRENT_RANGES: { value: number; label: string }[] = [
   { value: 10e-9, label: "10 нА" },
@@ -59,6 +61,7 @@ const SPEED_MODES: { value: SpeedMode; label: string }[] = [
 
 const SECTION_IDS = [
   "voltage",
+  "ramp",
   "current",
   "integration",
   "timing",
@@ -77,11 +80,39 @@ export default function PassportForm() {
   const dutLabel = useQscvStore((s) => s.dutLabel);
   const setDutLabel = useQscvStore((s) => s.setDutLabel);
   const busy = useQscvStore((s) => s.busy);
+  const e712 = useQscvStore((s) => s.e712);
+  const hfEnabled = useQscvStore((s) => s.hfEnabled);
   const [saving, setSaving] = useState(false);
 
   const upd = (patch: Partial<MeasurementConfig>) => setConfig({ ...config, ...patch });
 
   const aperture = useMemo(() => effectiveAperture(config), [config]);
+
+  // Предпросмотр рампы: период шага из расписания (апертуры/переход + выдержка плато ВЧ)
+  const rampPreview = useMemo(() => {
+    try {
+      const { a, b } = apertureTimes(config);
+      const isProtoB = config.protocol === "aperture_charge";
+      const tHfHold = hfEnabled
+        ? 2 * e712.timeBoundS_s + Math.max(1, Math.round(e712.averages)) * e712.cycleTime_s
+        : 0;
+      const period =
+        (isProtoB
+          ? Math.max(b[b.length - 1], config.tranDelay_s + config.tranTime_s)
+          : config.trigInterval_s) + tHfHold;
+      return { plan: buildRampPlan(config, period), error: null as string | null };
+    } catch (e) {
+      return { plan: null, error: (e as Error).message };
+    }
+  }, [config, e712, hfEnabled]);
+
+  const updRamp = (patch: Partial<MeasurementConfig["ramp"]>) =>
+    setConfig({ ...config, ramp: { ...config.ramp, ...patch } });
+  const updDetector = (patch: Partial<MeasurementConfig["protection"]["detector"]>) =>
+    setConfig({
+      ...config,
+      protection: { ...config.protection, detector: { ...config.protection.detector, ...patch } },
+    });
 
   const warnings = useMemo(() => {
     const w: string[] = [];
@@ -201,6 +232,195 @@ export default function PassportForm() {
                   обратный ход
                 </label>
               </div>
+            </div>
+          </AccordionContent>
+        </AccordionItem>
+
+        {/* ============================== Рампа и защита Е7-12 ============================== */}
+        <AccordionItem value="ramp">
+          <AccordionTrigger className="text-sm font-semibold">
+            Рампа и защита Е7-12 (пробой DUT)
+          </AccordionTrigger>
+          <AccordionContent>
+            <Alert className="mb-4">
+              <Settings2 />
+              <AlertTitle>Рампа: три числа — V начальное, V конечное, скорость</AlertTitle>
+              <AlertDescription>
+                Физически исполняемая рампа шире отчётного участка [V<sub>нач</sub>, V<sub>кон</sub>] на
+                защитных шагов с каждой стороны: скользящее среднее и скорость на границах полны, а не
+                усечены. Защитные шаги исполняются и измеряются, в журнал идут с признаком isGuard, в
+                отчёт не входят. Режим задания шага — явный выбор в конкретном измерении.
+              </AlertDescription>
+            </Alert>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="space-y-1.5">
+                <Label className="text-xs">Режим задания рампы</Label>
+                <Select
+                  value={config.ramp.mode}
+                  onValueChange={(v) => updRamp({ mode: v as "rate" | "step" })}
+                >
+                  <SelectTrigger className="w-full" aria-label="Режим задания рампы">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="rate">скорость — вход (ΔV производный)</SelectItem>
+                    <SelectItem value="step">шаг и скорость — входы</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-[11px] text-muted-foreground">
+                  {config.ramp.mode === "rate"
+                    ? "ΔV = скорость × период шага (расписание задаёт период)"
+                    : "требуемый период = ΔV/скорость; расписание длиннее — скорость ниже заданной"}
+                </p>
+              </div>
+              <NumField
+                label="Скорость рампы, В/с"
+                value={config.ramp.rate_V_per_s}
+                onChange={(v) => updRamp({ rate_V_per_s: v })}
+                step="any"
+                min={0}
+                hint="постоянная скорость на всей рампе — условие квазистатики"
+              />
+              <NumField
+                label="Защитные шаги рампы"
+                value={config.ramp.guardSteps}
+                onChange={(v) => updRamp({ guardSteps: Math.max(0, Math.round(v)) })}
+                step="1"
+                min={0}
+                hint="вынос за [Vнач, Vкон] в шагах; 3–4 = полуширина окна скользящего среднего"
+              />
+              {config.ramp.mode === "step" ? (
+                <NumField
+                  label="Шаг ΔV, В"
+                  value={config.vStep_V}
+                  onChange={(v) => upd({ vStep_V: v })}
+                  step="any"
+                  min={0}
+                  hint="вход только в режиме «шаг и скорость»"
+                />
+              ) : (
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Производный ΔV, В (расчёт)</Label>
+                  <div className="flex h-9 items-center rounded-md border bg-muted/50 px-3 font-mono text-sm">
+                    {rampPreview.plan ? rampPreview.plan.vStepUsed_V.toPrecision(4) : "—"}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    = скорость × период шага {rampPreview.plan ? rampPreview.plan.stepPeriod_s.toPrecision(4) : "—"} с
+                  </p>
+                </div>
+              )}
+            </div>
+            {rampPreview.error && (
+              <Alert variant="destructive" className="mt-3">
+                <AlertTriangle />
+                <AlertDescription>{rampPreview.error}</AlertDescription>
+              </Alert>
+            )}
+            {rampPreview.plan && (
+              <div className="mt-3 grid grid-cols-2 gap-2 rounded-md border bg-muted/40 p-3 text-[12px] sm:grid-cols-4">
+                <div>
+                  <div className="text-muted-foreground">Фактическая скорость</div>
+                  <div className="font-mono">
+                    {rampPreview.plan.achievedRate_V_per_s.toPrecision(4)} В/с
+                    {!rampPreview.plan.rateAchieved && (
+                      <span className="ml-1 text-amber-600 dark:text-amber-400">ниже заданной!</span>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Отчётный участок</div>
+                  <div className="font-mono">
+                    {rampPreview.plan.reportedLow_V.toPrecision(4)} … {rampPreview.plan.reportedHigh_V.toPrecision(4)} В
+                  </div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Физическая рампа (с выносом)</div>
+                  <div className="font-mono">
+                    {rampPreview.plan.physicalLow_V.toPrecision(4)} … {rampPreview.plan.physicalHigh_V.toPrecision(4)} В
+                  </div>
+                </div>
+                <div>
+                  <div className="text-muted-foreground">Ограничение выноса ±200 В</div>
+                  <div className="font-mono">
+                    {rampPreview.plan.clippedLow || rampPreview.plan.clippedHigh ? (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {rampPreview.plan.clippedLow ? "снизу " : ""}
+                        {rampPreview.plan.clippedHigh ? "сверху" : ""}
+                      </span>
+                    ) : (
+                      "нет"
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <Separator className="my-4" />
+
+            <div className="mb-3 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-sm font-semibold">Защита Е7-12 — разворот рампы, не блокировка</div>
+                <p className="text-[11px] text-muted-foreground">
+                  Аппаратной защиты нет (любой элемент тракта на 1 МГц искажает измерение либо сложнее
+                  самого прибора). Единственный датчик DC-утечки — B2910BL: детектор по 2-й/3-й
+                  производной I(V) с порогом значимости и подтверждением; срабатывание → однократный
+                  разворот рампы; не успокаивается на обратном ходу — вердикт «DUT повреждён».
+                </p>
+              </div>
+              <label className="flex shrink-0 cursor-pointer items-center gap-2 text-sm">
+                <Switch
+                  checked={config.protection.enabled}
+                  onCheckedChange={(v) =>
+                    setConfig({ ...config, protection: { ...config.protection, enabled: v } })
+                  }
+                />
+                защита включена
+              </label>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="space-y-1.5">
+                <Label className="text-xs">Производная детектора</Label>
+                <Select
+                  value={String(config.protection.detector.order)}
+                  onValueChange={(v) => updDetector({ order: Number(v) === 3 ? 3 : 2 })}
+                  disabled={!config.protection.enabled}
+                >
+                  <SelectTrigger className="w-full" aria-label="Порядок производной детектора">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="2">2-я (кривизна — устойчивее)</SelectItem>
+                    <SelectItem value="3">3-я (ранняя чувствительность)</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-[11px] text-muted-foreground">
+                  пробой — нелинейный процесс: не 1-я производная
+                </p>
+              </div>
+              <NumField
+                label="Причинное окно, шагов"
+                value={config.protection.detector.windowSteps}
+                onChange={(v) => updDetector({ windowSteps: Math.max(2, Math.round(v)) })}
+                step="1"
+                min={2}
+                hint="3–4 измерения; ≥ порядок+2 (σ требует степеней свободы)"
+              />
+              <NumField
+                label="Порог значимости k"
+                value={config.protection.detector.significance_k}
+                onChange={(v) => updDetector({ significance_k: v })}
+                step="any"
+                min={0}
+                hint="срабатывание окна: a_p > k·σ(a_p) — самонормировка под шум"
+              />
+              <NumField
+                label="Подтверждение, окон"
+                value={config.protection.detector.confirmWindows}
+                onChange={(v) => updDetector({ confirmWindows: Math.max(1, Math.round(v)) })}
+                step="1"
+                min={1}
+                hint="окон подряд — устойчивость к случайным шумам; 3–4 устойчивее"
+              />
             </div>
           </AccordionContent>
         </AccordionItem>

@@ -12,6 +12,7 @@ export async function POST(req: NextRequest) {
       protocol: body.protocol ?? "aperture_charge",
       direction: body.direction ?? "forward",
       includeReverse: Boolean(body.includeReverse),
+      e712: body.e712 ?? null,
     };
     return NextResponse.json(generateScpi(request));
   } catch (e) {

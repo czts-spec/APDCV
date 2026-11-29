@@ -328,6 +328,9 @@ export const STOP_REASON_RU: Record<string, string> = {
   INSTABILITY: "неустойчивость",
   TIMING_LOSS: "потеря временной привязки",
   TAIL_NOT_SETTLED: "хвост не прошёл допуск (stopOnTailFail)",
+  // События защиты — НЕ сбои: измерение продолжается обратной ветвью / завершается вердиктом
+  PROTECTION_REVERSAL: "защита: разворот рампы по производной утечки (однократный)",
+  PROTECTION_DUT_DAMAGED: "защита: DUT повреждён (производная не успокоилась на обратном ходу)",
 };
 
 export function stopReasonText(reason: string | null): string {

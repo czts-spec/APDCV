@@ -12,6 +12,7 @@
 import type {
   ApertureRecord,
   AnalyzeOptions,
+  BreakthroughProbe,
   Direction,
   DutModel,
   E712Config,
@@ -45,6 +46,15 @@ import {
   quantize5,
   validateE712,
 } from "./e712";
+import {
+  BreakthroughDetector,
+  branchPlateaus,
+  buildRampPlan,
+  rampInfoFromPlan,
+  stepIsGuard,
+  validateRampProtection,
+  type RampPlan,
+} from "./protection";
 import { analyseStep, type StepAnalysisInput, type StepAnalysisOutput } from "./analysis";
 import { formatCoulombs, formatSeconds } from "./format";
 
@@ -80,6 +90,7 @@ export function validateConfig(cfg: MeasurementConfig): void {
   const bad = (msg: string): never => {
     throw new Error(msg);
   };
+  validateRampProtection(cfg);
   if (!cfg || typeof cfg !== "object") bad("Некорректный паспорт программы");
   for (const f of NUMERIC_CONFIG_FIELDS) {
     const v = cfg[f] as unknown;
@@ -234,22 +245,37 @@ export function executeMeasurement(
   const N = winA.length;
   const isProtoB = cfg.protocol === "aperture_charge";
   const effTailPoints = Math.min(cfg.tailPoints, N);
-  const nSteps = Math.max(1, Math.round(Math.abs(cfg.vEnd_V - cfg.vStart_V) / cfg.vStep_V));
 
-  // Точки развёртки: v_i = vStart + i·vStep, последняя точно vEnd.
-  const fwdPoints: number[] = [];
-  for (let i = 0; i <= nSteps; i++) {
-    fwdPoints.push(i === nSteps ? cfg.vEnd_V : cfg.vStart_V + i * cfg.vStep_V);
-  }
+  // ---- Рампа (вынос + режим задания): период шага из расписания ----
+  // Период шага: апертуры/переход (§5) + выдержка плато ВЧ (Е7-12, METHOD §9).
+  const nHf = e712 ? Math.max(1, Math.round(e712.averages)) : 0;
+  const tHfHold = e712 ? 2 * e712.timeBoundS_s + nHf * e712.cycleTime_s : 0;
+  const schedulePeriod_s =
+    (isProtoB
+      ? Math.max(winB[N - 1], cfg.tranDelay_s + cfg.tranTime_s)
+      : cfg.trigInterval_s) + tHfHold;
+  const rampPlan: RampPlan = buildRampPlan(cfg, schedulePeriod_s);
+  const g = rampPlan.guardSteps;
+  const vStep = rampPlan.vStepUsed_V;
+  const extraDwell_s = rampPlan.extraDwell_s;
+  const rampInfo = rampInfoFromPlan(rampPlan);
+  // Направление прямого хода: vStart → vEnd (знак). Физическая ветвь прямого
+  // хода: вынос g шагов ЗА vStart (откуда приходит) и g шагов ЗА vEnd (куда идёт).
+  const tFwd = Math.sign(cfg.vEnd_V - cfg.vStart_V) >= 0 ? 1 : -1;
+  const fwdFrom = cfg.vStart_V - g * vStep * tFwd;
+  const fwdTo = cfg.vEnd_V + g * vStep * tFwd;
+  const revFrom = fwdTo;
+  const revTo = fwdFrom;
 
   // Подготовка §7.1: релаксация на preBias; если начальное напряжение первой
-  // развёртки отличается от preBias — не наблюдаемый переход к нему и повторная
-  // выдержка той же длительности (состояние ветвей непрерывно переносится).
+  // развёртки (физическое начало рампы с выносом) отличается от preBias —
+  // не наблюдаемый переход к нему и повторная выдержка той же длительности
+  // (состояние ветвей непрерывно переносится).
   let maxTau = 0;
   for (const br of dut.branches) maxTau = Math.max(maxTau, br.tau_s);
   let state0 = relaxState(settleState(cfg.preBias_V, dut), cfg.preBias_V, cfg.preBiasDuration_s, dut);
   const firstDir = cfg.directions[0];
-  const firstPoint = firstDir === "forward" ? fwdPoints[0] : fwdPoints[nSteps];
+  const firstPoint = firstDir === "forward" ? fwdFrom : revFrom;
   if (Math.abs(firstPoint - cfg.preBias_V) > 1e-12) {
     state0 = relaxState(state0, firstPoint, cfg.preBiasDuration_s, dut);
   }
@@ -535,7 +561,12 @@ export function executeMeasurement(
     } else if (stepFlagSet.has("COMPLIANCE_EXCEEDED")) {
       stop = "COMPLIANCE";
     } else {
+      // Грубый легаси-стоп «рост утечки» ЗАМЕНЯЕТСЯ защитой-разворотом, когда
+      // защита включена: блокировка недопустима (сорвёт измерение или оставит
+      // DUT под смещением) — вместо неё работает детектор производной с
+      // разворотом рампы. При выключенной защите — прежний стоп §7.3.
       if (
+        !(cfg.protection && cfg.protection.enabled) &&
         Math.abs(analysis.tailB) > 10 * cfg.tailLimit_A &&
         tailBHistory.length >= 3
       ) {
@@ -588,139 +619,313 @@ export function executeMeasurement(
     return { step, stateAfter, stop };
   };
 
-  // ---- Циклы × направления × шаги ----
-  for (let cycle = 1; cycle <= cfg.cycles && !stopReason; cycle++) {
+  // ---- План ветвей: циклы × направления; защита может развернуть рампу ----
+  // Физическая ветвь = вынос guardSteps шагов за ОБЕ границы отчётного участка:
+  // прямой ход — от (vStart − g·ΔV в сторону хода) до (vEnd + g·ΔV), обратный —
+  // наоборот. Защитные шаги исполняются и измеряются (окно СС/детектора без них
+  // неполно у границ), в журнал идут с isGuard, в отчёт не входят.
+  interface BranchSpec {
+    cycle: number;
+    direction: Direction;
+    fromV: number;
+    toV: number;
+    injected?: boolean; // ветвь, добавленная защитой (разворот рампы)
+    reversalFrom?: { step: number; v_V: number };
+  }
+  const branches: BranchSpec[] = [];
+  for (let cycle = 1; cycle <= cfg.cycles; cycle++) {
     for (const direction of cfg.directions) {
-      if (stopReason) break;
-      const points = direction === "forward" ? fwdPoints : [...fwdPoints].reverse();
-      let run: RunResult | null = null;
-      for (let k = 0; k < nSteps; k++) {
-        if (stopReason) break;
-        const vPrev = points[k];
-        const vNext = points[k + 1];
-        const isFirstOverall = executedSteps === 0;
-        // §7.1/§7.3: первый шаг ветви без отдельной подготовки — false (история разворота).
-        const preSettled = isFirstOverall ? prebiasConfirmed : k > 0;
-        const stateBefore = state;
-        const { step, stateAfter, stop } = runStep(direction, k, vPrev, vNext, preSettled);
-        state = stateAfter;
-        if (!run) {
-          run = makeRun(direction, cycle);
-          runs.push(run);
-        }
+      branches.push(
+        direction === "forward"
+          ? { cycle, direction, fromV: fwdFrom, toV: fwdTo }
+          : { cycle, direction, fromV: revFrom, toV: revTo },
+      );
+    }
+  }
+  if (branches.length === 0) {
+    branches.push({ cycle: 1, direction: "forward", fromV: fwdFrom, toV: fwdTo });
+  }
 
-        // ---- Совмещённый опыт QS+HF (METHOD.pdf): HF на плато шага ----
-        if (e712) {
-          const R = e712.rBias_ohm;
-          const nHf = Math.max(1, Math.round(e712.averages));
-          const tHold = 2 * e712.timeBoundS_s + nHf * e712.cycleTime_s;
-          // Концы шага (§11 --derive-voltage): V_DUT = V_S − R·I_bias
-          const epBefore = biasEndpoint(dut, stateBefore.x, vPrev, R);
-          const epAfter = biasEndpoint(dut, stateAfter.x, vNext, R);
-          // Выдержка плато: ветви релаксируют и во время HF-измерений
-          const statePlateau = relaxState(stateAfter, vNext, tHold, dut);
-          const epHf = biasEndpoint(dut, statePlateau.x, vNext, R);
-          const omega = 2 * Math.PI * E712_FREQUENCY_HZ;
-          const plateauStart = Math.max(winB[N - 1], cfg.tranDelay_s + cfg.tranTime_s);
-          const plateauEnd = plateauStart + tHold;
-          // По одной записи на цикл ЗАП (§9: несколько HF-записей на шаг)
-          const records: HfRecord[] = [];
-          for (let n = 0; n < nHf; n++) {
-            const wStart = plateauStart + e712.timeBoundS_s + n * e712.cycleTime_s;
-            const wEnd = wStart + e712.cycleTime_s;
-            const insidePlateau =
-              wStart - e712.timeBoundS_s >= plateauStart - 1e-12 &&
-              wEnd + e712.timeBoundS_s <= plateauEnd + 1e-12;
-            // Чтение Е7-12 (симуляция): шум + квантование 5 значащих цифр
-            const Y = hfAdmittance(dut, epHf.vDut_V, omega);
-            const gQ = quantize5(Y.g_S + gauss(rng) * e712.uGAbs_S);
-            const cQ = quantize5(Y.cP_F * (1 + gauss(rng) * e712.uC_rel));
-            records.push({
-              run: run.label,
-              direction,
-              step: k,
-              start_s: wStart,
-              end_s: wEnd,
-              plateauStart_s: plateauStart,
-              plateauEnd_s: plateauEnd,
-              frequency_Hz: E712_FREQUENCY_HZ,
-              g_S: gQ,
-              b_S: omega * cQ,
-              vacRms_V: e712.vacRms_V,
-              vdc_V: epHf.vDut_V,
-              cP_F: cQ,
-              insidePlateau,
-              vdcDiff_V: epHf.vDut_V - epAfter.vDut_V,
-            });
-          }
-          step.hf = records;
-          step.vSourceBefore_V = vPrev;
-          step.vSourceAfter_V = vNext;
-          step.iBiasBefore_A = epBefore.iBias_A;
-          step.iBiasAfter_A = epAfter.iBias_A;
-          step.rBias_ohm = R;
-          if (R > 0) {
-            // §11: напряжения — реальные установившиеся напряжения DUT
-            step.vBefore_V = epBefore.vDut_V;
-            step.vAfter_V = epAfter.vDut_V;
-            const dvDut = epAfter.vDut_V - epBefore.vDut_V;
-            step.dv_V = dvDut;
-            step.vMid_V = (epBefore.vDut_V + epAfter.vDut_V) / 2;
-            if (dvDut !== 0) {
-              step.cSec_F = step.qCorrected_C / dvDut;
-              step.uC_F = step.uQ_C / Math.abs(dvDut);
-            }
-          }
-          const stepFlags = new Set(step.flags);
-          if (records.some((r) => !r.insidePlateau)) stepFlags.add("HF_NOT_ON_PLATEAU");
-          const vdcDiff = records.length > 0 ? records[0].vdcDiff_V : 0;
-          if (Math.abs(vdcDiff) > 0.01 * Math.max(Math.abs(step.dv_V), 1e-3)) {
-            stepFlags.add("HF_DC_MISMATCH");
-          }
-          // §5: τ = R·C — доля заряда ступени до первой апертуры идеальной RC
-          let cTot = fastCapacitance(step.vMid_V, dut);
-          for (const br of dut.branches) cTot += br.c_F;
-          const tauRC = R * cTot;
-          if (winA[0] > 0 && tauRC > 0) {
-            const missedFrac = -Math.expm1(-winA[0] / tauRC); // 1 − e^(−a1/τ)
-            if (missedFrac > (cfg.convergencePct / 100)) {
-              stepFlags.add("RC_INITIAL_GAP_SIGNIFICANT");
-            }
-          }
-          step.flags = Array.from(stepFlags);
-          // Состояние на следующий шаг — после выдержки плато
-          state = statePlateau;
-          const cMean = records.reduce((s, r) => s + r.cP_F, 0) / records.length;
-          const gMean = records.reduce((s, r) => s + r.g_S, 0) / records.length;
-          run.hfCurve!.push({
-            vdc_V: epHf.vDut_V,
-            cP_F: cMean,
-            g_S: gMean,
-            direction,
-            insidePlateau: records.every((r) => r.insidePlateau),
-            usable: step.preSettled && step.usableForPair && records.every((r) => r.insidePlateau),
-          });
-        }
+  // ---- Защита Е7-12: детектор пробоя по производной утечки (данные B2910BL) ----
+  const protectionEnabled = !!cfg.protection?.enabled;
+  const detector = protectionEnabled && cfg.protection ? new BreakthroughDetector(cfg.protection.detector) : null;
+  const detWindow = detector && cfg.protection ? Math.max(2, Math.round(cfg.protection.detector.windowSteps)) : 0;
+  let reversalDone = false; // ОДНОКРАТНОСТЬ разворота: дошёл до предпробоя — неминуемый возврат
+  // Самая ранняя точка срабатывания прямого хода (ближайшая к безопасному концу):
+  // граница области пробоя для вердикта «DUT повреждён» на обратном ходу.
+  let vOnsetRef: number | null = null;
 
-        run.steps.push(step);
-        run.cvCurve.push({
-          vMid_V: step.vMid_V,
-          cSec_F: step.cSec_F,
-          uC_F: step.uC_F,
-          cSecTrue_F: step.truth ? step.truth.cSecTrue_F : null,
-          direction,
-          usable: step.usableForPair,
-        } satisfies CvPoint);
-        run.wPortTotal_J += step.wPort_J;
-        run.dUTotal_J += step.dU_J;
-        run.dissipatedTotal_J += step.dissipated_J;
-        executedSteps++;
-        if (stop) {
-          stopReason = stop;
-          run.stopped = true;
-          run.stopReason = stop;
+  // ---- Ветви × шаги ----
+  for (let bi = 0; bi < branches.length && !stopReason; bi++) {
+    const branch = branches[bi];
+    const points = branchPlateaus(branch.fromV, branch.toV, vStep);
+    let run: RunResult | null = null;
+    detector?.reset(); // окно причинное и сбрасывается на границе ветвей: МНК по немонотонной абсциссе бессмыслен
+    const branchProbes: BreakthroughProbe[] = [];
+    let branchStepCount = 0;
+
+    for (let k = 0; k + 1 < points.length && !stopReason; k++) {
+      const vPrev = points[k];
+      const vNext = points[k + 1];
+      // Направление движения ветви (для «окно ушло за область пробоя»)
+      const travelDir = Math.sign(branch.toV - branch.fromV) || 1;
+      const isFirstOverall = executedSteps === 0;
+      // §7.1/§7.3: первый шаг ветви без отдельной подготовки — false. Вынос
+      // рампы лечит и это: первый ОТЧЁТНЫЙ шаг имеет g защитных шагов до себя.
+      const preSettled = isFirstOverall ? prebiasConfirmed : k > 0;
+      const stateBefore = state;
+      const { step, stateAfter, stop } = runStep(branch.direction, k, vPrev, vNext, preSettled);
+      state = stateAfter;
+      if (!run) {
+        run = makeRun(branch.direction, branch.cycle);
+        runs.push(run);
+        run.rampInfo = rampInfo;
+        if (branch.injected && branch.reversalFrom) {
+          run.reversal = branch.reversalFrom; // метка: ветвь начата защитой (разворот)
         }
       }
+
+      // Защитный шаг рампы: середина вне отчётного участка [V_нач, V_кон]
+      const isGuard =
+        rampPlan.guardSteps > 0 &&
+        stepIsGuard(vPrev, vNext, rampPlan.reportedLow_V, rampPlan.reportedHigh_V);
+      if (isGuard) {
+        step.isGuard = true;
+        const gf = new Set(step.flags);
+        gf.add("RAMP_GUARD");
+        step.flags = Array.from(gf);
+      }
+
+      // ---- Совмещённый опыт QS+HF (METHOD.pdf): HF на плато шага ----
+      if (e712) {
+        const R = e712.rBias_ohm;
+        const nHfLoc = Math.max(1, Math.round(e712.averages));
+        const tHold = 2 * e712.timeBoundS_s + nHfLoc * e712.cycleTime_s + extraDwell_s;
+        // Концы шага (§11 --derive-voltage): V_DUT = V_S − R·I_bias
+        const epBefore = biasEndpoint(dut, stateBefore.x, vPrev, R);
+        const epAfter = biasEndpoint(dut, stateAfter.x, vNext, R);
+        // Выдержка плато: ветви релаксируют и во время HF-измерений
+        const statePlateau = relaxState(stateAfter, vNext, tHold, dut);
+        const epHf = biasEndpoint(dut, statePlateau.x, vNext, R);
+        const omega = 2 * Math.PI * E712_FREQUENCY_HZ;
+        const plateauStart = Math.max(winB[N - 1], cfg.tranDelay_s + cfg.tranTime_s);
+        const plateauEnd = plateauStart + tHold;
+        // По одной записи на цикл ЗАП (§9: несколько HF-записей на шаг)
+        const records: HfRecord[] = [];
+        for (let n = 0; n < nHfLoc; n++) {
+          const wStart = plateauStart + e712.timeBoundS_s + n * e712.cycleTime_s;
+          const wEnd = wStart + e712.cycleTime_s;
+          const insidePlateau =
+            wStart - e712.timeBoundS_s >= plateauStart - 1e-12 &&
+            wEnd + e712.timeBoundS_s <= plateauEnd + 1e-12;
+          // Чтение Е7-12 (симуляция): шум + квантование 5 значащих цифр
+          const Y = hfAdmittance(dut, epHf.vDut_V, omega);
+          const gQ = quantize5(Y.g_S + gauss(rng) * e712.uGAbs_S);
+          const cQ = quantize5(Y.cP_F * (1 + gauss(rng) * e712.uC_rel));
+          records.push({
+            run: run.label,
+            direction: branch.direction,
+            step: k,
+            start_s: wStart,
+            end_s: wEnd,
+            plateauStart_s: plateauStart,
+            plateauEnd_s: plateauEnd,
+            frequency_Hz: E712_FREQUENCY_HZ,
+            g_S: gQ,
+            b_S: omega * cQ,
+            vacRms_V: e712.vacRms_V,
+            vdc_V: epHf.vDut_V,
+            cP_F: cQ,
+            insidePlateau,
+            vdcDiff_V: epHf.vDut_V - epAfter.vDut_V,
+          });
+        }
+        step.hf = records;
+        step.vSourceBefore_V = vPrev;
+        step.vSourceAfter_V = vNext;
+        step.iBiasBefore_A = epBefore.iBias_A;
+        step.iBiasAfter_A = epAfter.iBias_A;
+        step.rBias_ohm = R;
+        if (R > 0) {
+          // §11: напряжения — реальные установившиеся напряжения DUT
+          step.vBefore_V = epBefore.vDut_V;
+          step.vAfter_V = epAfter.vDut_V;
+          const dvDut = epAfter.vDut_V - epBefore.vDut_V;
+          step.dv_V = dvDut;
+          step.vMid_V = (epBefore.vDut_V + epAfter.vDut_V) / 2;
+          if (dvDut !== 0) {
+            step.cSec_F = step.qCorrected_C / dvDut;
+            step.uC_F = step.uQ_C / Math.abs(dvDut);
+          }
+        }
+        const stepFlags = new Set(step.flags);
+        if (records.some((r) => !r.insidePlateau)) stepFlags.add("HF_NOT_ON_PLATEAU");
+        const vdcDiff = records.length > 0 ? records[0].vdcDiff_V : 0;
+        if (Math.abs(vdcDiff) > 0.01 * Math.max(Math.abs(step.dv_V), 1e-3)) {
+          stepFlags.add("HF_DC_MISMATCH");
+        }
+        // §5: τ = R·C — доля заряда ступени до первой апертуры идеальной RC
+        let cTot = fastCapacitance(step.vMid_V, dut);
+        for (const br of dut.branches) cTot += br.c_F;
+        const tauRC = R * cTot;
+        if (winA[0] > 0 && tauRC > 0) {
+          const missedFrac = -Math.expm1(-winA[0] / tauRC); // 1 − e^(−a1/τ)
+          if (missedFrac > (cfg.convergencePct / 100)) {
+            stepFlags.add("RC_INITIAL_GAP_SIGNIFICANT");
+          }
+        }
+        step.flags = Array.from(stepFlags);
+        // Состояние на следующий шаг — после выдержки плато
+        state = statePlateau;
+        const cMean = records.reduce((s, r) => s + r.cP_F, 0) / records.length;
+        const gMean = records.reduce((s, r) => s + r.g_S, 0) / records.length;
+        run.hfCurve!.push({
+          vdc_V: epHf.vDut_V,
+          cP_F: cMean,
+          g_S: gMean,
+          direction: branch.direction,
+          insidePlateau: records.every((r) => r.insidePlateau),
+          usable: step.preSettled && step.usableForPair && records.every((r) => r.insidePlateau),
+          ...(isGuard ? { isGuard: true } : {}),
+        });
+      } else if (extraDwell_s > 0) {
+        // Выдержка плато сверх расписания (режим «шаг и скорость»): DUT релаксирует
+        state = relaxState(stateAfter, vNext, extraDwell_s, dut);
+      }
+
+      run.steps.push(step);
+      run.cvCurve.push({
+        vMid_V: step.vMid_V,
+        cSec_F: step.cSec_F,
+        uC_F: step.uC_F,
+        cSecTrue_F: step.truth ? step.truth.cSecTrue_F : null,
+        direction: branch.direction,
+        usable: step.usableForPair,
+        ...(isGuard ? { isGuard: true } : {}),
+      } satisfies CvPoint);
+      run.wPortTotal_J += step.wPort_J;
+      run.dUTotal_J += step.dU_J;
+      run.dissipatedTotal_J += step.dissipated_J;
+      executedSteps++;
+      branchStepCount++;
+
+      // ---- Защита: непрерывное наблюдение производной утечки (после шага) ----
+      if (detector && !stop) {
+        // Установившаяся утечка L_k: оценка хвоста апертур (протокол B);
+        // протокол A — ток единственного окна. С ней — неопределённость
+        // оценки: σ(a_p) детектора получает аналитический этаж (см. защиту).
+        let iLeak: number;
+        let uLeak: number;
+        if (isProtoB) {
+          iLeak = step.tailB_A;
+          uLeak = step.tailUB_A;
+        } else {
+          iLeak = step.kuhn ? step.kuhn.iMeas_A : (step.apertures[0] ? step.apertures[0].i_avg_A : 0);
+          uLeak = step.apertures[0] ? step.apertures[0].u_i_A : 0;
+        }
+        const probe = detector.push(step.vMid_V, iLeak, uLeak);
+        branchProbes.push(probe);
+        step.protection = probe;
+        if (probe.tripped) {
+          const pf = new Set(step.flags);
+          pf.add("PROTECTION_WINDOW_TRIPPED");
+          step.flags = Array.from(pf);
+          // Граница области пробоя: срабатывание прямого хода, ближайшее
+          // к безопасному концу рампы (для вердикта на обратном ходу).
+          if (!branch.injected) {
+            if (
+              vOnsetRef === null ||
+              Math.abs(step.vMid_V - branch.fromV) < Math.abs(vOnsetRef - branch.fromV)
+            ) {
+              vOnsetRef = step.vMid_V;
+            }
+          } else if (vOnsetRef === null) {
+            vOnsetRef = step.vMid_V; // деградация прямо на обратном ходу — граница по первому срабатыванию
+          }
+        }
+        if (detector.confirmed) {
+          if (!reversalDone) {
+            // ОДНОКРАТНЫЙ РАЗВОРОТ РАМПЫ — не блокировка: блокировка либо сорвёт
+            // измерение без результата, либо оставит DUT под опасным смещением
+            // (SMU держит последнюю точку). Разворот возвращает смещение и
+            // сохраняет результат: прямая ветвь до точки разворота + обратная от неё.
+            reversalDone = true;
+            run.stopped = true;
+            run.stopReason = "PROTECTION_REVERSAL";
+            const rf = new Set(run.steps[run.steps.length - 1].flags);
+            rf.add("PROTECTION_REVERSED");
+            run.steps[run.steps.length - 1].flags = Array.from(rf);
+            run.protection = {
+              enabled: true,
+              triggered: true,
+              triggerStep: k,
+              triggerV_V: vNext,
+              damaged: false,
+              damagedStep: null,
+              probeLog: branchProbes,
+            };
+            // Остальной план снимается; добавляется обратная ветвь от разворота
+            // до физического начала рампы (свои защитные шаги там уже есть).
+            branches.splice(bi + 1);
+            branches.push({
+              cycle: branch.cycle,
+              direction: branch.direction === "forward" ? "reverse" : "forward",
+              fromV: vNext,
+              toV: branch.direction === "forward" ? fwdFrom : revFrom,
+              injected: true,
+              reversalFrom: { step: k, v_V: vNext },
+            });
+            break;
+          } else {
+            // Вердикт «DUT повреждён» — НЕ по счётчику шагов (широкое мягкое
+            // начало пробоя законно накрывает окно на спуске), а когда окно
+            // ушло ЗА область пробоя: текущая точка дальше границы срабатывания
+            // прямого хода на ширину окна в направлении движения. Производная
+            // не успокаивается и там — DUT повреждён: ускоренный возврат
+            // уровнями БЕЗ измерений (управляемое завершение, не блокировка).
+            const pastOnset =
+              vOnsetRef !== null &&
+              (step.vMid_V - vOnsetRef) * travelDir >= detWindow * vStep - 1e-12;
+            if (pastOnset && branchStepCount >= Math.max(1, Math.round(cfg.protection!.detector.confirmWindows))) {
+              run.stopped = true;
+              run.stopReason = "PROTECTION_DUT_DAMAGED";
+              const df = new Set(run.steps[run.steps.length - 1].flags);
+              df.add("PROTECTION_DUT_DAMAGED");
+              run.steps[run.steps.length - 1].flags = Array.from(df);
+              run.protection = {
+                enabled: true,
+                triggered: true,
+                triggerStep: null,
+                triggerV_V: null,
+                damaged: true,
+                damagedStep: k,
+                probeLog: branchProbes,
+              };
+              stopReason = "PROTECTION_DUT_DAMAGED";
+              break;
+            }
+          }
+        }
+      }
+
+      if (stop) {
+        stopReason = stop;
+        run.stopped = true;
+        run.stopReason = stop;
+      }
+    }
+
+    // Сводка защиты прогона (телеметрия детектора; для UI), если ещё не заполнена
+    if (run && !run.protection) {
+      run.protection = {
+        enabled: protectionEnabled,
+        triggered: false,
+        triggerStep: null,
+        triggerV_V: null,
+        damaged: false,
+        damagedStep: null,
+        probeLog: protectionEnabled ? branchProbes : [],
+      };
     }
   }
 
@@ -805,6 +1010,9 @@ export function executeVerification(req: VerificationRequest): VerificationResul
           cMin_F: 0,
           vfb_V: 0,
           width_V: 0,
+          bdStart_V: 0,
+          bdG_S: 0,
+          bdWidth_V: 0.25,
         }
       : {
           kind: "ref_rc",
@@ -816,6 +1024,9 @@ export function executeVerification(req: VerificationRequest): VerificationResul
           cMin_F: 0,
           vfb_V: 0,
           width_V: 0,
+          bdStart_V: 0,
+          bdG_S: 0,
+          bdWidth_V: 0.25,
         };
 
   const N = Math.max(1, Math.round(t.count));

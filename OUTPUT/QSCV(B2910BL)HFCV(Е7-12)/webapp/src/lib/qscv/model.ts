@@ -125,6 +125,64 @@ function fastStoredEnergy(v: number, dut: DutModel): number {
   return ufastInterp(entry, v) - ufastInterp(entry, 0);
 }
 
+// ============================== Мягкий пробой (ДЕМО защиты Е7-12) ==============================
+
+/**
+ * Ток мягкого пробоя: i_bd(V) = bdG_S·exp((V − bdStart_V)/bdWidth_V).
+ * bdStart_V ≤ 0 или bdG_S ≤ 0 — пробоя нет (штатные пресеты). Экспоненциальное
+ * начало — нелинейный рост утечки, который обязан ловить детектор защиты
+ * (2-я/3-я производная I(V)) ДО того как DUT реально ушёл в пробой.
+ */
+export function breakdownCurrent(v: number, dut: DutModel): number {
+  if (!(dut.bdG_S > 0) || !(dut.bdStart_V > 0) || !(dut.bdWidth_V > 0)) return 0;
+  const e = (v - dut.bdStart_V) / dut.bdWidth_V;
+  if (e < -60) return 0; // глубоко ниже начала — вклад ничтожен
+  if (e > 500) return dut.bdG_S * Math.exp(500); // защита от переполнения
+  return dut.bdG_S * Math.exp(e);
+}
+
+/** Полный ток утечки: G·V + i_bd(V). */
+export function leakCurrent(v: number, dut: DutModel): number {
+  return dut.g_S * v + breakdownCurrent(v, dut);
+}
+
+/**
+ * Заряд и работа тока пробоя на ЛИНЕЙНОМ сегменте v(t) = v0 + s·t, t ∈ [0, d]
+ * — ТОЧНЫЕ замкнутые формы (∫ G_bd·e^{(v−Vbd)/w} dt и ∫ G_bd·v·e^{(v−Vbd)/w} dt):
+ *   Q_bd = (w/s)·G_bd·(e^{(v1−Vbd)/w} − e^{(v0−Vbd)/w})   [s→0: G_bd·e^{(v0−Vbd)/w}·d]
+ *   W_bd = G_bd·e^{(v0−Vbd)/w}·(v0·(e^{kd}−1)/k + s·(e^{kd}(kd−1)+1)/k²), k = s/w
+ *          [k→0: G_bd·e^{…}·(v0·d + s·d²/2)]
+ */
+function breakdownSegment(v0: number, s: number, d: number, dut: DutModel): { q: number; w: number } {
+  if (!(dut.bdG_S > 0) || !(dut.bdStart_V > 0) || !(dut.bdWidth_V > 0)) return { q: 0, w: 0 };
+  const w = dut.bdWidth_V;
+  const clip = (x: number): number => Math.min(Math.max(x, -60), 500);
+  const e0 = Math.exp(clip((v0 - dut.bdStart_V) / w));
+  const v1 = v0 + s * d;
+  const e1 = Math.exp(clip((v1 - dut.bdStart_V) / w));
+  const g = dut.bdG_S;
+  // Заряд: (w/s)·g·(e1 − e0); s→0 — предел g·e0·d.
+  let q: number;
+  if (Math.abs(s) > 1e-15) {
+    q = (w / s) * g * (e1 - e0);
+    if (!isFinite(q)) q = 0;
+  } else {
+    q = g * e0 * d;
+  }
+  // Работа: g·e0·(v0·(e^{kd}−1)/k + s·(e^{kd}(kd−1)+1)/k²), k = s/w; k→0 — g·e0·(v0·d + s·d²/2)
+  const k = s / w;
+  let wd: number;
+  const kd = k * d;
+  if (Math.abs(kd) < 1e-9) {
+    wd = v0 * d + (s * d * d) / 2;
+  } else {
+    const ekd = Math.exp(Math.min(kd, 500));
+    wd = (v0 * (ekd - 1)) / k + (s * (ekd * (kd - 1) + 1)) / (k * k);
+    if (!isFinite(wd)) wd = 0;
+  }
+  return { q, w: g * e0 * wd };
+}
+
 // ============================== Точное распространение по сегменту ==============================
 
 export interface SegmentResult {
@@ -170,7 +228,10 @@ export function propagateSegment(
   const vIntegral = v0 * d + (s * d * d) / 2;
   const v2Integral = v0 * v0 * d + v0 * s * d * d + (s * s * d * d * d) / 3;
   const leakWork = dut.g_S * v2Integral;
-  const leakCharge = dut.g_S * vIntegral;
+  let leakCharge = dut.g_S * vIntegral;
+  const bd = breakdownSegment(v0, s, d, dut); // мягкий пробой — точные замкнутые формы
+  leakCharge += bd.q;
+  const leakWorkTotal = leakWork + bd.w;
 
   const xNew = new Array<number>(n);
   const qBranch = new Array<number>(n);
@@ -217,8 +278,8 @@ export function propagateSegment(
     qFast,
     qBranch,
     qLeak: leakCharge,
-    wPort: u1 - u0 + leakWork + branchWorkSum,
-    dissipated: leakWork + branchLossSum,
+    wPort: u1 - u0 + leakWorkTotal + branchWorkSum,
+    dissipated: leakWorkTotal + branchLossSum,
     dU: u1 - u0 + branchDU,
   };
 }

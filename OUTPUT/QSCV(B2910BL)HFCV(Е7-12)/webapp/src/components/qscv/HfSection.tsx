@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { NumField, OkBadge, ScrollBox, directionLabel, downloadText } from "./shared";
+import InteractiveChart from "./InteractiveChart";
 
 const EMERALD = "#10b981";
 const ORANGE = "#f97316";
@@ -371,109 +372,141 @@ export function HfResultsSection() {
               Показывать непригодные точки (пунктир) — флаги шагов см. в таблице ниже
             </Label>
           </div>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={cvData} margin={{ top: 8, right: 16, bottom: 18, left: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
-                <XAxis
-                  dataKey="v"
-                  type="number"
-                  domain={["auto", "auto"]}
-                  tickFormatter={sciTick}
-                  label={{ value: "V_DUT, В", position: "insideBottom", offset: -10 }}
-                />
-                <YAxis
-                  tickFormatter={(v: number) => formatFarads(v, 2)}
-                  width={86}
-                  label={{ value: "C, Ф", angle: -90, position: "insideLeft" }}
-                />
-                <Tooltip
-                  formatter={(v: number | string, n: string) => [formatFarads(Number(v), 4), n]}
-                  labelFormatter={(v: number) => `V = ${formatSci(v, 4)} В`}
-                />
-                <Legend />
-                <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />
-                <Line
-                  name="C_sec, прямой"
-                  dataKey="cSecF"
-                  stroke={EMERALD}
-                  strokeWidth={2}
-                  dot={{ r: 3 }}
-                  connectNulls
-                />
-                <Line
-                  name="C_sec, обратный"
-                  dataKey="cSecR"
-                  stroke={ORANGE}
-                  strokeWidth={2}
-                  dot={{ r: 3 }}
-                  connectNulls
-                />
-                <Line
-                  name="Cp (1 МГц), прямой"
-                  dataKey="cpF"
-                  stroke={VIOLET}
-                  strokeWidth={2}
-                  dot={{ r: 3 }}
-                  connectNulls
-                />
-                <Line
-                  name="Cp (1 МГц), обратный"
-                  dataKey="cpR"
-                  stroke={ROSE}
-                  strokeWidth={2}
-                  dot={{ r: 3 }}
-                  connectNulls
-                />
-                <Line
-                  name="C_sec, непригодн."
-                  dataKey="cSecBadF"
-                  stroke={EMERALD}
-                  strokeWidth={1}
-                  strokeDasharray="5 4"
-                  dot={false}
-                  connectNulls
-                  hide={!showUnusable}
-                />
-                <Line
-                  name="Cp, непригодн."
-                  dataKey="cpBadF"
-                  stroke={VIOLET}
-                  strokeWidth={1}
-                  strokeDasharray="5 4"
-                  dot={false}
-                  connectNulls
-                  hide={!showUnusable}
-                />
-              </ComposedChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={gvData} margin={{ top: 8, right: 16, bottom: 18, left: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
-                <XAxis
-                  dataKey="v"
-                  type="number"
-                  domain={["auto", "auto"]}
-                  tickFormatter={sciTick}
-                  label={{ value: "V_DUT, В", position: "insideBottom", offset: -10 }}
-                />
-                <YAxis
-                  tickFormatter={(v: number) => formatSci(v, 2)}
-                  width={86}
-                  label={{ value: "Gp, См", angle: -90, position: "insideLeft" }}
-                />
-                <Tooltip
-                  formatter={(v: number | string, n: string) => [formatSci(Number(v), 4), n]}
-                  labelFormatter={(v: number) => `V = ${formatSci(v, 4)} В`}
-                />
-                <Legend />
-                <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />
-                <Bar name="Gp (1 МГц)" dataKey="g" fill={VIOLET} opacity={0.7} />
-              </ComposedChart>
-            </ResponsiveContainer>
-          </div>
+          <InteractiveChart
+            xBounds={[
+              cvData.length ? Math.min(...cvData.map((d) => d.v as number)) : 0,
+              cvData.length ? Math.max(...cvData.map((d) => d.v as number)) : 1,
+            ]}
+            height="h-72"
+            allowYLog
+          >
+            {({ xDomain, yScale }) => (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={cvData} margin={{ top: 8, right: 16, bottom: 18, left: 8 }}>
+                  <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                  <XAxis
+                    dataKey="v"
+                    type="number"
+                    domain={xDomain}
+                    allowDataOverflow
+                    tickFormatter={sciTick}
+                    label={{ value: "V_DUT, В", position: "insideBottom", offset: -10 }}
+                  />
+                  <YAxis
+                    scale={yScale}
+                    domain={yScale === "log" ? ["auto", "auto"] : undefined}
+                    allowDataOverflow={yScale === "log"}
+                    tickFormatter={(v: number) => formatFarads(v, 2)}
+                    width={86}
+                    label={{ value: "C, Ф", angle: -90, position: "insideLeft" }}
+                  />
+                  <Tooltip
+                    formatter={(v: number | string, n: string) => [formatFarads(Number(v), 4), n]}
+                    labelFormatter={(v: number) => `V = ${formatSci(v, 4)} В`}
+                  />
+                  <Legend />
+                  <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />
+                  <Line
+                    name="C_sec, прямой"
+                    dataKey="cSecF"
+                    stroke={EMERALD}
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    name="C_sec, обратный"
+                    dataKey="cSecR"
+                    stroke={ORANGE}
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    name="Cp (1 МГц), прямой"
+                    dataKey="cpF"
+                    stroke={VIOLET}
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    name="Cp (1 МГц), обратный"
+                    dataKey="cpR"
+                    stroke={ROSE}
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    name="C_sec, непригодн."
+                    dataKey="cSecBadF"
+                    stroke={EMERALD}
+                    strokeWidth={1}
+                    strokeDasharray="5 4"
+                    dot={false}
+                    connectNulls
+                    hide={!showUnusable}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    name="Cp, непригодн."
+                    dataKey="cpBadF"
+                    stroke={VIOLET}
+                    strokeWidth={1}
+                    strokeDasharray="5 4"
+                    dot={false}
+                    connectNulls
+                    hide={!showUnusable}
+                    isAnimationActive={false}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            )}
+          </InteractiveChart>
+          <InteractiveChart
+            xBounds={[
+              gvData.length ? Math.min(...gvData.map((d) => d.v as number)) : 0,
+              gvData.length ? Math.max(...gvData.map((d) => d.v as number)) : 1,
+            ]}
+            height="h-56"
+            allowYLog
+          >
+            {({ xDomain, yScale }) => (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={gvData} margin={{ top: 8, right: 16, bottom: 18, left: 8 }}>
+                  <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                  <XAxis
+                    dataKey="v"
+                    type="number"
+                    domain={xDomain}
+                    allowDataOverflow
+                    tickFormatter={sciTick}
+                    label={{ value: "V_DUT, В", position: "insideBottom", offset: -10 }}
+                  />
+                  <YAxis
+                    scale={yScale}
+                    domain={yScale === "log" ? ["auto", "auto"] : undefined}
+                    allowDataOverflow={yScale === "log"}
+                    tickFormatter={(v: number) => formatSci(v, 2)}
+                    width={86}
+                    label={{ value: "Gp, См", angle: -90, position: "insideLeft" }}
+                  />
+                  <Tooltip
+                    formatter={(v: number | string, n: string) => [formatSci(Number(v), 4), n]}
+                    labelFormatter={(v: number) => `V = ${formatSci(v, 4)} В`}
+                  />
+                  <Legend />
+                  <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />
+                  <Bar name="Gp (1 МГц)" dataKey="g" fill={VIOLET} opacity={0.7} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            )}
+          </InteractiveChart>
         </CardContent>
       </Card>
 

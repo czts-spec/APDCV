@@ -28,14 +28,14 @@ function num(x: number): string {
 }
 
 export const HEADER_METHODOLOGY =
-  "run,direction,step,v_before_V,v_after_V,a_s,b_s,i_avg_A,i_background_A,u_i_A,pre_settled,status";
+  "run,direction,step,v_before_V,v_after_V,a_s,b_s,i_avg_A,i_background_A,u_i_A,pre_settled,status,is_guard";
 export const HEADER_QSCV_FINAL =
-  "run,direction,step,v_before_V,v_after_V,a_s,b_s,i_A,u_i_A,leak_A,u_leak_ind_A,u_dt_s,pre_settled";
+  "run,direction,step,v_before_V,v_after_V,a_s,b_s,i_A,u_i_A,leak_A,u_leak_ind_A,u_dt_s,pre_settled,is_guard";
 export const HEADER_QSCV_FINAL_HF =
   HEADER_QSCV_FINAL +
   ",vsource_before_V,vsource_after_V,ibias_before_A,ibias_after_A";
 const HEADER_HF =
-  "run,direction,step,start_s,end_s,plateau_start_s,plateau_end_s,frequency_Hz,g_S,b_S,vac_rms_V,vdc_V";
+  "run,direction,step,start_s,end_s,plateau_start_s,plateau_end_s,frequency_Hz,g_S,b_S,vac_rms_V,vdc_V,is_guard";
 
 function csvEscape(s: string): string {
   if (/[",\n;]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
@@ -69,6 +69,7 @@ export function journalCsv(run: RunResult, format: JournalFormat): string {
             num(ap.u_i_A),
             step.preSettled ? "true" : "false",
             csvEscape(status),
+            step.isGuard ? "true" : "false",
           ].join(","),
         );
       } else {
@@ -86,6 +87,7 @@ export function journalCsv(run: RunResult, format: JournalFormat): string {
           num(0), // u_leak_ind_A — независимая неопределённость фона
           num(0), // u_dt_s — неопределённость границ окна
           step.preSettled ? "true" : "false",
+          step.isGuard ? "true" : "false",
         ];
         if (format === "qscv_final_hf") {
           // --derive-voltage (METHOD §11): исходные данные концов шага
@@ -128,6 +130,7 @@ export function hfCsv(run: RunResult): string {
           num(r.b_S),
           num(r.vacRms_V),
           num(r.vdc_V),
+          step.isGuard ? "true" : "false",
         ].join(","),
       );
     }
@@ -138,7 +141,7 @@ export function hfCsv(run: RunResult): string {
 /** Совместные записи QS+HF (METHOD §9): связь по run/direction/step + диагностика. */
 export function jointCsv(run: RunResult): string {
   const rows: string[] = [
-    "run,direction,step,v_before_dut_V,v_after_dut_V,vdc_V,dc_diff_V,c_sec_F,u_c_F,c_p_hf_F,g_S,b_S,plateau_ok,pre_settled,flags",
+    "run,direction,step,v_before_dut_V,v_after_dut_V,vdc_V,dc_diff_V,c_sec_F,u_c_F,c_p_hf_F,g_S,b_S,plateau_ok,pre_settled,is_guard,leak_A,det_t_stat,det_tripped,flags",
   ];
   for (const step of run.steps) {
     if (!step.hf || step.hf.length === 0) continue;
@@ -167,6 +170,10 @@ export function jointCsv(run: RunResult): string {
         num(step.hf[0].b_S),
         allInside ? "true" : "false",
         step.preSettled ? "true" : "false",
+        step.isGuard ? "true" : "false",
+        step.protection ? num(step.protection.iLeak_A) : "",
+        step.protection && step.protection.tStat !== null ? num(step.protection.tStat) : "",
+        step.protection && step.protection.tripped ? "true" : "false",
         csvEscape(step.flags.join(";") || "OK"),
       ].join(","),
     );
@@ -187,6 +194,18 @@ export function journalMetadata(run: RunResult): string {
         createdAt: run.createdAt,
         stopped: run.stopped,
         stopReason: run.stopReason,
+        rampInfo: run.rampInfo,
+        protection: run.protection
+          ? {
+              enabled: run.protection.enabled,
+              triggered: run.protection.triggered,
+              triggerStep: run.protection.triggerStep,
+              triggerV_V: run.protection.triggerV_V,
+              damaged: run.protection.damaged,
+              damagedStep: run.protection.damagedStep,
+            }
+          : undefined,
+        reversal: run.reversal,
       },
       config: run.config, // диапазоны, NPLC/aperture, таймеры, autozero/фильтры, подготовка, допуски
       dut: run.dut,

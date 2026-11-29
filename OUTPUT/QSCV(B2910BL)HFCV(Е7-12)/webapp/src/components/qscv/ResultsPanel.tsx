@@ -35,6 +35,8 @@ import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { FlagBadge, OkBadge, PanelHeader, directionLabel, meanExp, stopReasonText, ScrollBox } from "./shared";
+import InteractiveChart from "./InteractiveChart";
+import { cn } from "@/lib/utils";
 
 const EMERALD = "#10b981";
 const ORANGE = "#f97316";
@@ -93,15 +95,35 @@ export default function ResultsPanel() {
       .sort((a, b) => a.vMid_V - b.vMid_V)
       .map((p) => ({
         v: p.vMid_V,
-        fwd: p.direction === "forward" && p.usable ? p.cSec_F : null,
-        fwdU: p.direction === "forward" && p.usable ? p.uC_F : null,
-        rev: p.direction === "reverse" && p.usable ? p.cSec_F : null,
-        revU: p.direction === "reverse" && p.usable ? p.uC_F : null,
+        // Отчётные линии: только пригодные НЕзащитные шаги (защитные — вне
+        // отчётного участка [Vнач, Vкон], идут приглушёнными точками ниже)
+        fwd: p.direction === "forward" && p.usable && !p.isGuard ? p.cSec_F : null,
+        fwdU: p.direction === "forward" && p.usable && !p.isGuard ? p.uC_F : null,
+        rev: p.direction === "reverse" && p.usable && !p.isGuard ? p.cSec_F : null,
+        revU: p.direction === "reverse" && p.usable && !p.isGuard ? p.uC_F : null,
         cTrue: p.cSecTrue_F,
-        fwdBad: showUnusable && !p.usable && p.direction === "forward" ? p.cSec_F : null,
-        revBad: showUnusable && !p.usable && p.direction === "reverse" ? p.cSec_F : null,
+        fwdBad:
+          showUnusable && !p.usable && !p.isGuard && p.direction === "forward" ? p.cSec_F : null,
+        revBad:
+          showUnusable && !p.usable && !p.isGuard && p.direction === "reverse" ? p.cSec_F : null,
+        fwdGuard: showUnusable && p.isGuard && p.direction === "forward" ? p.cSec_F : null,
+        revGuard: showUnusable && p.isGuard && p.direction === "reverse" ? p.cSec_F : null,
       }));
   }, [run, showUnusable]);
+
+  // Телеметрия детектора защиты: утечка L_k(V) и срабатывания окон
+  const protectionData = useMemo(() => {
+    if (!run?.protection) return [];
+    return run.protection.probeLog.map((p) => ({
+      v: p.v_V,
+      leak: p.iLeak_A,
+      // сработавшие окна — точки на кривой утечки (для Scatter)
+      trippedV: p.tripped ? p.iLeak_A : null,
+      tStat: p.tStat,
+      tripped: p.tripped,
+      windowPoints: p.windowPoints,
+    }));
+  }, [run]);
 
   const step: StepResult | null = useMemo(() => {
     if (!run || run.steps.length === 0) return null;
@@ -226,9 +248,27 @@ export default function ResultsPanel() {
               </div>
             )}
             {runs.length === 1 && <Badge variant="secondary">{run.label}</Badge>}
-            {run.stopped && (
-              <Badge variant="outline" className="border-red-500/60 text-red-600 dark:text-red-400">
-                остановлен: {stopReasonText(run.stopReason)}
+            {run.stopped &&
+              (run.stopReason === "PROTECTION_REVERSAL" || run.stopReason === "PROTECTION_DUT_DAMAGED" ? (
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    "border-amber-500/60 text-amber-700 dark:text-amber-400",
+                    run.stopReason === "PROTECTION_DUT_DAMAGED" && "border-red-500/60 text-red-600 dark:text-red-400",
+                  )}
+                >
+                  {run.stopReason === "PROTECTION_DUT_DAMAGED"
+                    ? `вердикт защиты: DUT повреждён (шаг ${run.protection?.damagedStep ?? "—"})`
+                    : `разворот защиты на ${run.protection?.triggerV_V?.toPrecision(4) ?? "—"} В (однократный)`}
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="border-red-500/60 text-red-600 dark:text-red-400">
+                  остановлен: {stopReasonText(run.stopReason)}
+                </Badge>
+              ))}
+            {run.reversal && (
+              <Badge variant="outline" className="border-amber-500/40 text-amber-700/90 dark:text-amber-400/90">
+                ветвь начата защитой от {run.reversal.v_V.toPrecision(4)} В
               </Badge>
             )}
           </div>
@@ -265,68 +305,202 @@ export default function ResultsPanel() {
           </div>
         </CardHeader>
         <CardContent>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={cvData} margin={{ top: 8, right: 16, bottom: 18, left: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
-                <XAxis
-                  dataKey="v"
-                  type="number"
-                  domain={["dataMin", "dataMax"]}
-                  tick={{ fontSize: 11 }}
-                  tickFormatter={(v) => formatVolts(Number(v), 2)}
-                  label={{ value: "V середина интервала, В", position: "insideBottom", offset: -10, fontSize: 11 }}
-                />
-                <YAxis
-                  tick={{ fontSize: 11 }}
-                  tickFormatter={(v) => formatFarads(Number(v), 2)}
-                  width={76}
-                  label={{ value: "C_sec, Ф", angle: -90, position: "insideLeft", fontSize: 11 }}
-                />
-                <Tooltip
-                  formatter={(v, name) => [formatFarads(Number(v)), String(name)]}
-                  labelFormatter={(l) => `V = ${formatVolts(Number(l), 3)}`}
-                />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Line
-                  name="прямой ход"
-                  dataKey="fwd"
-                  stroke={EMERALD}
-                  strokeWidth={2}
-                  dot={{ r: 3 }}
-                  connectNulls={false}
-                  isAnimationActive={false}
-                >
-                  <ErrorBar dataKey="fwdU" direction="y" width={3} strokeWidth={1} stroke={EMERALD} />
-                </Line>
-                <Line
-                  name="обратный ход"
-                  dataKey="rev"
-                  stroke={ORANGE}
-                  strokeWidth={2}
-                  dot={{ r: 3 }}
-                  connectNulls={false}
-                  isAnimationActive={false}
-                >
-                  <ErrorBar dataKey="revU" direction="y" width={3} strokeWidth={1} stroke={ORANGE} />
-                </Line>
-                <Line
-                  name="истина (модель)"
-                  dataKey="cTrue"
-                  stroke={GRAY}
-                  strokeWidth={1.5}
-                  strokeDasharray="6 4"
-                  dot={false}
-                  connectNulls={false}
-                  isAnimationActive={false}
-                />
-                <Scatter name="прямой (не годен)" dataKey="fwdBad" fill={GRAY} fillOpacity={0.55} isAnimationActive={false} />
-                <Scatter name="обратный (не годен)" dataKey="revBad" fill={GRAY} fillOpacity={0.55} isAnimationActive={false} />
-              </ComposedChart>
-            </ResponsiveContainer>
-          </div>
+          <InteractiveChart
+            xBounds={[
+              cvData.length ? Math.min(...cvData.map((d) => d.v)) : 0,
+              cvData.length ? Math.max(...cvData.map((d) => d.v)) : 1,
+            ]}
+            height="h-72"
+            allowYLog
+            zoomHint="перекрестие — наведение"
+          >
+            {({ xDomain, yScale }) => (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={cvData} margin={{ top: 8, right: 16, bottom: 18, left: 8 }}>
+                  <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                  <XAxis
+                    dataKey="v"
+                    type="number"
+                    domain={xDomain}
+                    allowDataOverflow
+                    tick={{ fontSize: 11 }}
+                    tickFormatter={(v) => formatVolts(Number(v), 2)}
+                    label={{ value: "V середина интервала, В", position: "insideBottom", offset: -10, fontSize: 11 }}
+                  />
+                  <YAxis
+                    scale={yScale}
+                    domain={yScale === "log" ? ["auto", "auto"] : undefined}
+                    allowDataOverflow={yScale === "log"}
+                    tick={{ fontSize: 11 }}
+                    tickFormatter={(v) => formatFarads(Number(v), 2)}
+                    width={76}
+                    label={{ value: "C_sec, Ф", angle: -90, position: "insideLeft", fontSize: 11 }}
+                  />
+                  <Tooltip
+                    formatter={(v, name) => [formatFarads(Number(v)), String(name)]}
+                    labelFormatter={(l) => `V = ${formatVolts(Number(l), 3)}`}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  {run.protection?.triggered && run.protection.triggerV_V !== null && (
+                    <ReferenceLine
+                      x={run.protection.triggerV_V}
+                      stroke="#d97706"
+                      strokeDasharray="5 4"
+                      label={{ value: "разворот защиты", fontSize: 10, fill: "#d97706", position: "insideTopRight" }}
+                    />
+                  )}
+                  {run.reversal && (
+                    <ReferenceLine
+                      x={run.reversal.v_V}
+                      stroke="#d97706"
+                      strokeDasharray="2 4"
+                      label={{ value: "начало ветви (защита)", fontSize: 10, fill: "#d97706", position: "insideTopLeft" }}
+                    />
+                  )}
+                  <Line
+                    name="прямой ход"
+                    dataKey="fwd"
+                    stroke={EMERALD}
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                    connectNulls={false}
+                    isAnimationActive={false}
+                  >
+                    <ErrorBar dataKey="fwdU" direction="y" width={3} strokeWidth={1} stroke={EMERALD} />
+                  </Line>
+                  <Line
+                    name="обратный ход"
+                    dataKey="rev"
+                    stroke={ORANGE}
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                    connectNulls={false}
+                    isAnimationActive={false}
+                  >
+                    <ErrorBar dataKey="revU" direction="y" width={3} strokeWidth={1} stroke={ORANGE} />
+                  </Line>
+                  <Line
+                    name="истина (модель)"
+                    dataKey="cTrue"
+                    stroke={GRAY}
+                    strokeWidth={1.5}
+                    strokeDasharray="6 4"
+                    dot={false}
+                    connectNulls={false}
+                    isAnimationActive={false}
+                  />
+                  <Scatter name="прямой (не годен)" dataKey="fwdBad" fill={GRAY} fillOpacity={0.55} isAnimationActive={false} />
+                  <Scatter name="обратный (не годен)" dataKey="revBad" fill={GRAY} fillOpacity={0.55} isAnimationActive={false} />
+                  <Scatter name="прямой (защитный шаг)" dataKey="fwdGuard" fill="#94a3b8" fillOpacity={0.4} isAnimationActive={false} />
+                  <Scatter name="обратный (защитный шаг)" dataKey="revGuard" fill="#94a3b8" fillOpacity={0.4} isAnimationActive={false} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            )}
+          </InteractiveChart>
         </CardContent>
       </Card>
+
+      {/* Телеметрия защиты Е7-12 (детектор производной утечки) */}
+      {run.protection && run.protection.enabled && protectionData.length > 0 && (
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <CardTitle className="text-sm">Защита Е7-12 — телеметрия детектора</CardTitle>
+                <CardDescription>
+                  Установившаяся утечка L_k (оценка хвоста апертур) по шагам рампы; сработавшие окна
+                  детектора (a<sub>p</sub> &gt; k·σ(a<sub>p</sub>)) отмечены; подтверждение — подряд —
+                  разворот
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {run.protection.triggered && run.protection.triggerV_V !== null && (
+                  <Badge variant="outline" className="border-amber-500/60 text-amber-700 dark:text-amber-400">
+                    разворот: {formatVolts(run.protection.triggerV_V, 3)}
+                  </Badge>
+                )}
+                {run.protection.damaged && (
+                  <Badge variant="outline" className="border-red-500/60 text-red-600 dark:text-red-400">
+                    вердикт: DUT повреждён
+                  </Badge>
+                )}
+                <Badge variant="outline" className="border-muted-foreground/40 text-muted-foreground">
+                  окон сработало: {protectionData.filter((p) => p.tripped).length} / {protectionData.length}
+                </Badge>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <InteractiveChart
+              xBounds={[
+                protectionData.length ? Math.min(...protectionData.map((d) => d.v)) : 0,
+                protectionData.length ? Math.max(...protectionData.map((d) => d.v)) : 1,
+              ]}
+              height="h-56"
+              allowYLog
+            >
+              {({ xDomain, yScale }) => (
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={protectionData} margin={{ top: 8, right: 16, bottom: 18, left: 8 }}>
+                    <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                    <XAxis
+                      dataKey="v"
+                      type="number"
+                      domain={xDomain}
+                      allowDataOverflow
+                      tick={{ fontSize: 11 }}
+                      tickFormatter={(v) => formatVolts(Number(v), 2)}
+                      label={{ value: "V середина шага, В", position: "insideBottom", offset: -10, fontSize: 11 }}
+                    />
+                    <YAxis
+                      scale={yScale}
+                      domain={yScale === "log" ? ["auto", "auto"] : undefined}
+                      allowDataOverflow={yScale === "log"}
+                      tick={{ fontSize: 11 }}
+                      tickFormatter={(v) => formatAmps(Number(v), 2)}
+                      width={76}
+                      label={{ value: "L_k, А", angle: -90, position: "insideLeft", fontSize: 11 }}
+                    />
+                    <Tooltip
+                      formatter={(v, name) => [name === "значимость a/σ" ? Number(v).toFixed(1) : formatAmps(Number(v)), String(name)]}
+                      labelFormatter={(l) => `V = ${formatVolts(Number(l), 3)}`}
+                    />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    {run.protection?.triggerV_V !== null && run.protection?.triggered && (
+                      <ReferenceLine
+                        x={run.protection.triggerV_V ?? undefined}
+                        stroke="#d97706"
+                        strokeDasharray="5 4"
+                        label={{ value: "разворот", fontSize: 10, fill: "#d97706", position: "insideTopRight" }}
+                      />
+                    )}
+                    <Line
+                      name="утечка L_k"
+                      dataKey="leak"
+                      stroke={EMERALD}
+                      strokeWidth={2}
+                      dot={{ r: 2 }}
+                      isAnimationActive={false}
+                    />
+                    <Scatter
+                      name="окно сработало"
+                      dataKey="trippedV"
+                      fill="#dc2626"
+                      fillOpacity={0.85}
+                      isAnimationActive={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              )}
+            </InteractiveChart>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Линейная утечка — кривизна a₂≈0, окна не срабатывают; предпробой — суперлинейный рост,
+              окна срабатывают (красные точки); подтверждение несколькими окнами подряд — однократный
+              разворот рампы (не блокировка). Окно детектора — причинное: только прошедшие шаги.
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Таблица шагов */}
       <Card>
@@ -417,54 +591,66 @@ export default function ResultsPanel() {
             {/* Апертурный график */}
             <div>
               <div className="mb-2 text-xs font-semibold">Ток по апертурам: Ī_j − L_j</div>
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={apertureData} margin={{ top: 8, right: 16, bottom: 18, left: 8 }}>
-                    <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
-                    <XAxis
-                      dataKey="tMs"
-                      type="number"
-                      domain={["dataMin", "dataMax"]}
-                      tick={{ fontSize: 11 }}
-                      tickFormatter={(v) => msTick(Number(v))}
-                      label={{ value: "t (середина окна), мс", position: "insideBottom", offset: -10, fontSize: 11 }}
-                    />
-                    <YAxis
-                      tick={{ fontSize: 11 }}
-                      tickFormatter={(v) => formatAmps(Number(v), 2)}
-                      width={76}
-                      label={{ value: "I, А", angle: -90, position: "insideLeft", fontSize: 11 }}
-                    />
-                    <Tooltip
-                      formatter={(v, name) => [formatAmps(Number(v)), String(name)]}
-                      labelFormatter={(l) => `t = ${msTick(Number(l))} мс`}
-                    />
-                    <Legend wrapperStyle={{ fontSize: 11 }} />
-                    <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />
-                    <Bar name="Ī_j − L_j" dataKey="iCorr" fill={EMERALD} fillOpacity={0.8} isAnimationActive={false} />
-                    <Line
-                      name="хвост: B + S(t−t̄)"
-                      dataKey="tailFit"
-                      stroke={GRAY}
-                      strokeWidth={1.5}
-                      strokeDasharray="6 4"
-                      dot={false}
-                      isAnimationActive={false}
-                    />
-                    {step.fit && (
+              <InteractiveChart
+                xBounds={[
+                  apertureData.length ? apertureData[0].tMs : 0,
+                  apertureData.length ? apertureData[apertureData.length - 1].tMs : 1,
+                ]}
+                height="h-64"
+                allowYLog
+              >
+                {({ xDomain, yScale }) => (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart data={apertureData} margin={{ top: 8, right: 16, bottom: 18, left: 8 }}>
+                      <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                      <XAxis
+                        dataKey="tMs"
+                        type="number"
+                        domain={xDomain}
+                        tick={{ fontSize: 11 }}
+                        tickFormatter={(v) => msTick(Number(v))}
+                        label={{ value: "t (середина окна), мс", position: "insideBottom", offset: -10, fontSize: 11 }}
+                      />
+                      <YAxis
+                        scale={yScale}
+                        domain={yScale === "log" ? ["auto", "auto"] : undefined}
+                        allowDataOverflow={yScale === "log"}
+                        tick={{ fontSize: 11 }}
+                        tickFormatter={(v) => formatAmps(Number(v), 2)}
+                        width={76}
+                        label={{ value: "I, А", angle: -90, position: "insideLeft", fontSize: 11 }}
+                      />
+                      <Tooltip
+                        formatter={(v, name) => [formatAmps(Number(v)), String(name)]}
+                        labelFormatter={(l) => `t = ${msTick(Number(l))} мс`}
+                      />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />
+                      <Bar name="Ī_j − L_j" dataKey="iCorr" fill={EMERALD} fillOpacity={0.8} isAnimationActive={false} />
                       <Line
-                        name={`модель ${step.fit.model}`}
-                        dataKey="model"
-                        stroke={AMBER}
+                        name="хвост: B + S(t−t̄)"
+                        dataKey="tailFit"
+                        stroke={GRAY}
                         strokeWidth={1.5}
-                        dot={{ r: 2 }}
-                        connectNulls={false}
+                        strokeDasharray="6 4"
+                        dot={false}
                         isAnimationActive={false}
                       />
-                    )}
-                  </ComposedChart>
-                </ResponsiveContainer>
-              </div>
+                      {step.fit && (
+                        <Line
+                          name={`модель ${step.fit.model}`}
+                          dataKey="model"
+                          stroke={AMBER}
+                          strokeWidth={1.5}
+                          dot={{ r: 2 }}
+                          connectNulls={false}
+                          isAnimationActive={false}
+                        />
+                      )}
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                )}
+              </InteractiveChart>
               <p className="mt-1 text-[11px] text-muted-foreground">
                 Линия хвоста продлена на весь домен для наглядности; окно подгонки — последние {tailWindows.length}{" "}
                 окон (tailPoints = {run.config.tailPoints}).

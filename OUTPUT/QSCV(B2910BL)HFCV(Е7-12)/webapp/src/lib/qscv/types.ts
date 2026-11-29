@@ -139,6 +139,13 @@ export interface DutModel {
   cMin_F: number;
   vfb_V: number;
   width_V: number;
+  // МЯГКИЙ ПРОБОЙ (только ДЕМО-модель защиты Е7-12): экспоненциальное начало
+  // утечки i_bd(V) = bdG_S·exp((V − bdStart_V)/bdWidth_V) — нелинейный рост,
+  // который должен ловить детектор защиты (2-я/3-я производная I(V)).
+  // bdStart_V = 0 — пробоя нет (все штатные пресеты).
+  bdStart_V: number;
+  bdG_S: number;
+  bdWidth_V: number;
 }
 
 export const DUT_PRESETS: Record<string, DutModel> = {
@@ -155,6 +162,9 @@ export const DUT_PRESETS: Record<string, DutModel> = {
     cMin_F: 0,
     vfb_V: 0,
     width_V: 0,
+    bdStart_V: 0,
+    bdG_S: 0,
+    bdWidth_V: 0.25,
   },
   observer_demo: {
     kind: "linear",
@@ -166,6 +176,9 @@ export const DUT_PRESETS: Record<string, DutModel> = {
     cMin_F: 0,
     vfb_V: 0,
     width_V: 0,
+    bdStart_V: 0,
+    bdG_S: 0,
+    bdWidth_V: 0.25,
   },
   mos_demo: {
     kind: "mos_demo",
@@ -177,6 +190,26 @@ export const DUT_PRESETS: Record<string, DutModel> = {
     cMin_F: 2e-10,
     vfb_V: 0.05,
     width_V: 0.03,
+    bdStart_V: 0,
+    bdG_S: 0,
+    bdWidth_V: 0.25,
+  },
+  breakdown_demo: {
+    kind: "linear",
+    label:
+      "Демо пробоя (защита Е7-12): 0.5 нФ + утечка 10 пС + мягкий пробой от 5 В",
+    c0_F: 5e-10,
+    g_S: 1e-11,
+    branches: [{ c_F: 1e-9, tau_s: 0.003 }],
+    cOx_F: 0,
+    cMin_F: 0,
+    vfb_V: 0,
+    width_V: 0,
+    // Мягкий пробой от 5 В: нелинейный рост утечки — детектор защиты обязан
+    // поймать его по производной (2-я/3-я) и развернуть рампу ДО пробоя.
+    bdStart_V: 5,
+    bdG_S: 5e-9,
+    bdWidth_V: 0.25,
   },
   ref_c: {
     kind: "ref_c",
@@ -188,6 +221,9 @@ export const DUT_PRESETS: Record<string, DutModel> = {
     cMin_F: 0,
     vfb_V: 0,
     width_V: 0,
+    bdStart_V: 0,
+    bdG_S: 0,
+    bdWidth_V: 0.25,
   },
   ref_rc: {
     kind: "ref_rc",
@@ -199,8 +235,68 @@ export const DUT_PRESETS: Record<string, DutModel> = {
     cMin_F: 0,
     vfb_V: 0,
     width_V: 0,
+    bdStart_V: 0,
+    bdG_S: 0,
+    bdWidth_V: 0.25,
   },
 };
+
+// ============================== Рампа и защита (Е7-12: пробой DUT) ==============================
+
+/**
+ * Рампа задаётся тремя числами: V_нач, V_кон, скорость — НО способ задания шага
+ * выбирается ЯВНО в конкретном измерении (два режима):
+ *  - "rate": вход = скорость (В/с); ΔV = скорость × период шага (период задаётся
+ *            измерительным расписанием) — производная величина, отображается в паспорте;
+ *  - "step": вход = ΔV (vStep_V) и скорость; требуемый период = ΔV/скорость;
+ *            если расписание шага длиннее — фактическая скорость ниже заданной
+ *            (флаг RAMP_RATE_UNACHIEVABLE).
+ *
+ * ВЫНОС РАМПЫ: физически исполняемая рампа начинается на guardSteps шагов РАНЬШЕ V_нач
+ * и заканчивается на guardSteps шагов ПОЗЖЕ V_кон. Отчётный участок — только
+ * [V_нач, V_кон]. Зачем: скользящее среднее (центрированное окно 2·guardSteps+1)
+ * и оценка скорости в граничных точках без выноса получаются усечёнными — это
+ * искажает измерение у границ. Защитные шаги исполняются и измеряются (иначе окно
+ * не из чего строить), в журнал идут с признаком isGuard, в отчёт не входят.
+ * Если вынос упирается в предел системы (±200 В, METHOD §12) — вынос ограничивается,
+ * затронутые граничные точки помечаются флагом RAMP_GUARD_CLIPPED.
+ */
+export type RampMode = "rate" | "step";
+
+export interface RampConfig {
+  mode: RampMode; // явный выбор режима задания рампы в конкретном измерении
+  rate_V_per_s: number; // скорость рампы, В/с (> 0)
+  guardSteps: number; // вынос рампы за [V_нач, V_кон] в шагах (3–4 = полуширина окна СС)
+}
+
+/**
+ * Детектор пробоя по производной тока утечки (данные B2910BL — единственный
+ * датчик DC-утечки; Е7-12 утечку не видит в принципе).
+ *
+ * Пробой — нелинейный процесс: детектор строится на 2-й или 3-й производной I(V)
+ * (кривизна), а не на 1-й. Шумодавка — не абсолютный порог, а ЗНАЧИМОСТЬ:
+ * МНК-полином по причинному окну (последние windowSteps шагов, только прошедшие
+ * измерения — будущее ждать нельзя); коэффициент a_p сравнивается со своей
+ * стандартной ошибкой σ(a_p) из остатков МНК: срабатывание = a_p > k·σ(a_p) с
+ * верным знаком (суперлинейный рост). Для линейной утечки a₂ ≈ 0 — не срабатывает.
+ * Подтверждение: confirmWindows окон подряд — устойчивость к случайным шумам.
+ *
+ * СРАБОТОВАНИЕ → РАЗВОРОТ РАМПЫ (однократный), НЕ блокировка: блокировка либо
+ * сорвёт измерение без результата, либо оставит DUT под опасным смещением
+ * (SMU держит последнюю запрограммированную точку). Разворот немедленно снижает
+ * смещение и сохраняет результат: прямая ветвь до точки разворота + обратная от неё.
+ */
+export interface DetectorConfig {
+  order: 2 | 3; // порядок производной I(V): 2 — кривизна (устойчивее), 3 — ранняя чувствительность
+  windowSteps: number; // причинное окно МНК: последние 3–4 измерения (≥ order+1)
+  significance_k: number; // порог значимости a_p > k·σ(a_p), умолчание 4
+  confirmWindows: number; // подтверждение: окон подряд (2–4, умолчание 3)
+}
+
+export interface ProtectionConfig {
+  enabled: boolean; // защита Е7-12 включена (умолчание: включена)
+  detector: DetectorConfig;
+}
 
 // ============================== Паспорт программы (§5) ==============================
 
@@ -218,9 +314,14 @@ export interface MeasurementConfig {
   // --- Напряжение (§5): начальное, конечное, полярность, размер шага
   vStart_V: number;
   vEnd_V: number;
-  vStep_V: number; // положительное число; направление задаётся vStart→vEnd
+  vStep_V: number; // положительное число; в режиме рампы "step" — вход; в "rate" — игнорируется (ΔV производный)
   directions: Direction[]; // ["forward"], ["forward","reverse"]
   cycles: number; // повторов цикла (§7.3 п.3)
+
+  // --- Рампа: явный выбор режима задания, скорость, вынос защитных шагов
+  ramp: RampConfig;
+  // --- Защита Е7-12: разворот рампы по производной утечки (данные B2910BL)
+  protection: ProtectionConfig;
 
   // --- Ток (§5): compliance, диапазон, autorange
   iCompliance_A: number;
@@ -328,6 +429,20 @@ export const DEFAULT_CONFIG: MeasurementConfig = {
   uIOffset_A: 2e-13,
   uIGainRel: 0,
   iOffset_A: 0,
+  ramp: {
+    mode: "rate", // скорость — вход; ΔV = скорость × период шага (производный, отображается)
+    rate_V_per_s: 0.05,
+    guardSteps: 4, // вынос рампы: 3–4 шага = полуширина окна скользящего среднего
+  },
+  protection: {
+    enabled: true,
+    detector: {
+      order: 2, // кривизна I(V) — устойчивее; 3 — ранняя чувствительность
+      windowSteps: 4, // причинное окно МНК (3–4 измерения)
+      significance_k: 4, // a_p > 4·σ(a_p) — порог значимости из остатков МНК
+      confirmWindows: 3, // подтверждение: 3 окна подряд — устойчивость к шумам
+    },
+  },
 };
 
 // ============================== Данные апертур (§13) ==============================
@@ -375,6 +490,7 @@ export interface TruthInfo {
 export interface StepResult {
   step: number;
   direction: Direction;
+  isGuard?: boolean; // защитный шаг рампы: вне отчётного участка [V_нач, V_кон]
   vBefore_V: number;
   vAfter_V: number;
   vMid_V: number;
@@ -432,6 +548,12 @@ export interface StepResult {
   };
 
   truth: TruthInfo | null;
+
+  // Телеметрия детектора защиты на этом шаге (null = окно ещё неполно / защита выключена)
+  protection?: BreakthroughProbe | null;
+
+  // Быстрый возврат защиты (DUT повреждён): апертуры не измерялись
+  fastReturn?: boolean;
 }
 
 // ============================== Прогон ==============================
@@ -443,6 +565,7 @@ export interface CvPoint {
   cSecTrue_F: number | null;
   direction: Direction;
   usable: boolean;
+  isGuard?: boolean; // защитный шаг рампы — вне отчётного участка
 }
 
 /** Точка ВЧ C–V (Е7-12): Cp‖Gp на плато шага, относится к V_after (METHOD §4). */
@@ -453,6 +576,47 @@ export interface HfCurvePoint {
   direction: Direction;
   insidePlateau: boolean; // окно HF на плато (§9)
   usable: boolean; // preSettled && insidePlateau && нет стоп-флагов
+  isGuard?: boolean; // защитный шаг рампы — вне отчётного участка
+}
+
+/** Телеметрия детектора пробоя на одном шаге (причинное окно). */
+export interface BreakthroughProbe {
+  v_V: number; // напряжение конца шага (V_after)
+  iLeak_A: number; // установившаяся утечка L_k (оценка хвоста апертур)
+  aP: number | null; // коэффициент a_p при V^p (2-я или 3-я производная / p!), centered
+  sigmaP: number | null; // σ(a_p) из остатков МНК
+  tStat: number | null; // a_p/σ(a_p) — значимость
+  tripped: boolean; // окно сработало: a_p > k·σ(a_p) и верный знак
+  confirmCount: number; // сколько окон подряд сработало к этому шагу (сброс при несрабатывании)
+  windowPoints: number; // фактически использовано точек окна (< windowSteps в начале ветви)
+}
+
+/** Сводка защиты прогона. */
+export interface ProtectionSummary {
+  enabled: boolean;
+  triggered: boolean; // разворот рампы выполнен
+  triggerStep: number | null; // шаг разворота (последний исполненный шаг прямой ветви)
+  triggerV_V: number | null; // напряжение разворота (V_after шага разворота)
+  damaged: boolean; // вердикт «DUT повреждён»: производная не успокоилась на обратном ходу
+  damagedStep: number | null;
+  probeLog: BreakthroughProbe[]; // вся телеметрия детектора прогона
+}
+
+/** Сводка рампы прогона (режим, скорость, вынос). */
+export interface RampInfo {
+  mode: RampMode;
+  requestedRate_V_per_s: number; // заданная скорость
+  achievedRate_V_per_s: number; // фактическая скорость (шаг / период шага)
+  vStepUsed_V: number; // использованный шаг ΔV (в режиме "rate" — производный)
+  stepPeriod_s: number; // период шага из измерительного расписания
+  guardSteps: number; // вынос (шагов) с каждой стороны
+  vPhysicalLow_V: number; // физическое начало рампы (с выносом, после ограничения)
+  vPhysicalHigh_V: number; // физический конец рампы
+  clippedLow: boolean; // вынос вниз ограничен пределом системы (±200 В)
+  clippedHigh: boolean;
+  rateAchieved: boolean; // false = расписание длиннее ΔV/скорость (RAMP_RATE_UNACHIEVABLE)
+  reportedLow_V: number; // отчётный участок [V_нач, V_кон]
+  reportedHigh_V: number;
 }
 
 export interface RunResult {
@@ -471,6 +635,10 @@ export interface RunResult {
   // ВЧ C–V (Е7-12) — при совмещённом опыте QS+HF
   hfCurve?: HfCurvePoint[];
   rBias_ohm?: number; // 20 кОм DC-ветви штатного входа Е7-12 (METHOD §2)
+  // Рампа (режим задания, скорость, вынос) и защита (детектор, разворот, вердикт)
+  rampInfo?: RampInfo;
+  protection?: ProtectionSummary;
+  reversal?: { step: number; v_V: number }; // метка на ОБРАТНОЙ ветви: начало после разворота защиты
   // Энергия за прогон (§10)
   wPortTotal_J: number;
   dUTotal_J: number;
@@ -609,6 +777,7 @@ export interface ScpiRequest {
   protocol: Protocol;
   direction: Direction;
   includeReverse: boolean;
+  e712?: E712Config | null; // паспорт Е7-12 — для периода шага рампы (выдержка плато ВЧ)
 }
 
 export interface ScpiResult {
@@ -643,6 +812,8 @@ export const STOP_REASONS = [
   "INSTABILITY", // неустойчивость
   "TIMING_LOSS", // потеря временной привязки
   "TAIL_NOT_SETTLED", // хвост не прошёл допуск (если stopOnTailFail)
+  "PROTECTION_REVERSAL", // защита: разворот рампы по производной утечки (не сбой — событие защиты)
+  "PROTECTION_DUT_DAMAGED", // защита: производная не успокаивается на обратном ходу — DUT повреждён (ускоренный возврат)
 ] as const;
 
 export const FLAG_DESCRIPTIONS: Record<string, string> = {
@@ -661,4 +832,11 @@ export const FLAG_DESCRIPTIONS: Record<string, string> = {
     "METHOD §5: τ=R·C (20 кОм в DC-ветви) — заметная доля заряда ступени проходит до первой апертуры",
   HF_NOT_ON_PLATEAU: "METHOD §9: окно HF ± граница синхронизации не лежит на плато шага",
   HF_DC_MISMATCH: "METHOD §9: разность DC (vdc HF против V_after QS) превышает допуск",
+  RAMP_GUARD: "защитный шаг рампы: вне отчётного участка [V_нач, V_кон]; измеряется для полноты окна скользящего среднего",
+  RAMP_GUARD_CLIPPED: "вынос рампы ограничен пределом системы (±200 В, METHOD §12) — окно СС на границе усечено",
+  RAMP_RATE_UNACHIEVABLE: "расписание шага длиннее ΔV/скорость — фактическая скорость рампы ниже заданной",
+  PROTECTION_WINDOW_TRIPPED: "защита: окно детектора сработало (a_p > k·σ(a_p), верный знак)",
+  PROTECTION_REVERSED: "защита: однократный разворот рампы — измерение продолжается обратной ветвью",
+  PROTECTION_DUT_DAMAGED: "защита: производная утечки не успокаивается на обратном ходу — DUT повреждён, ускоренный возврат к V_нач",
+  PROTECTION_FAST_RETURN: "ускоренный возврат защиты: апертуры и ВЧ не измерялись (DUT повреждён)",
 };

@@ -40,6 +40,7 @@ import { Progress } from "@/components/ui/progress";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
 import { PanelHeader, directionLabel, effectiveAperture, stopReasonText } from "./shared";
+import { scrollToSection } from "@/lib/qscv/nav";
 import { HfOptionCard, HfResultsSection } from "./HfSection";
 
 const SPEEDS = [1, 4, 16];
@@ -106,7 +107,14 @@ export default function MeasurementPanel() {
   }, [current]);
 
   const finished = allSteps.length > 0 && playIdx >= allSteps.length - 1 && !playing;
-  const stoppedRuns = runs.filter((r) => r.stopped);
+  // Остановки: события защиты (разворот/вердикт) — НЕ сбои: показываем отдельно,
+  // янтарным; настоящие стоп-условия §7.3 — как прежде, красным.
+  const protectionRuns = runs.filter(
+    (r) => r.stopped && (r.stopReason === "PROTECTION_REVERSAL" || r.stopReason === "PROTECTION_DUT_DAMAGED"),
+  );
+  const stoppedRuns = runs.filter(
+    (r) => r.stopped && r.stopReason !== "PROTECTION_REVERSAL" && r.stopReason !== "PROTECTION_DUT_DAMAGED",
+  );
   const busyAny = running || busy !== null;
 
   const onRun = async () => {
@@ -388,6 +396,22 @@ export default function MeasurementPanel() {
               {/* Завершение */}
               {finished && (
                 <div className="space-y-2">
+                  {protectionRuns.map((r) => (
+                    <Alert key={`p-${r.id}`} className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+                      <ShieldAlert />
+                      <AlertTitle>
+                        {r.stopReason === "PROTECTION_DUT_DAMAGED"
+                          ? `Вердикт защиты: DUT повреждён (${stopReasonText(r.stopReason)})`
+                          : `Защита: разворот рампы на ${r.protection?.triggerV_V?.toPrecision(4) ?? "—"} В — измерение продолжено обратной ветвью`}
+                      </AlertTitle>
+                      <AlertDescription>
+                        {r.stopReason === "PROTECTION_DUT_DAMAGED"
+                          ? "Производная утечки не успокоилась и на обратном ходу за границей области пробоя: DUT повреждён; выполнен ускоренный возврат уровнями без измерений (управляемое завершение, не блокировка)."
+                          : "Детектор подтвердил нелинейный рост утечки (производная, данные B2910BL): смещение возвращено, опыт не сорван — прямая ветвь до точки разворота + обратная от неё. Разворот однократный."}
+                        . Шагов выполнено: {r.steps.length}.
+                      </AlertDescription>
+                    </Alert>
+                  ))}
                   {stoppedRuns.length > 0 ? (
                     stoppedRuns.map((r) => (
                       <Alert key={r.id} variant="destructive">
@@ -401,7 +425,7 @@ export default function MeasurementPanel() {
                         </AlertDescription>
                       </Alert>
                     ))
-                  ) : (
+                  ) : protectionRuns.length === 0 ? (
                     <Alert>
                       <Gauge />
                       <AlertDescription>
@@ -409,8 +433,8 @@ export default function MeasurementPanel() {
                         Стоп-условия не сработали.
                       </AlertDescription>
                     </Alert>
-                  )}
-                  <Button onClick={() => setTab("results")}>
+                  ) : null}
+                  <Button onClick={() => scrollToSection("results")}>
                     <SquareArrowOutUpRight className="h-4 w-4" />
                     Открыть результаты
                   </Button>

@@ -20,6 +20,8 @@ import { PanelHeader, copyToClipboard, downloadText, ScrollBox } from "./shared"
 
 export default function ScpiPanel() {
   const config = useQscvStore((s) => s.config);
+  const e712 = useQscvStore((s) => s.e712);
+  const hfEnabled = useQscvStore((s) => s.hfEnabled);
   const [protocol, setProtocol] = useState<Protocol>(config.protocol);
   const [direction, setDirection] = useState<Direction>("forward");
   const [includeReverse, setIncludeReverse] = useState(true);
@@ -29,7 +31,7 @@ export default function ScpiPanel() {
   const onGenerate = async () => {
     setGenerating(true);
     try {
-      const res = await api.scpi({ config, protocol, direction, includeReverse });
+      const res = await api.scpi({ config, protocol, direction, includeReverse, e712: hfEnabled ? e712 : null });
       setResult(res);
       toast.success(`Скрипт сгенерирован: команд ${res.commands.length}`);
     } catch (e) {
