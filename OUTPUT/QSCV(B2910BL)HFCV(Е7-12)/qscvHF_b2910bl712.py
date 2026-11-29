@@ -41,23 +41,29 @@
 Режимы:
   python qscvHF_b2910bl712.py              GUI (tkinter), по умолчанию симуляция;
   python qscvHF_b2910bl712.py --demo DIR   офлайн-прогон: журналы CSV, метаданные, SCPI;
-  python qscvHF_b2910bl712.py --demo DIR --hf  ... + совмещённый опыт QS+HF (Е7-12, CG,
-                                         1 МГц): hf.csv (§11), acquisition с
-                                         --derive-voltage, КОП-журнал Е7-12;
+  python qscvHF_b2910bl712.py --demo DIR --mtype qs_hf   ... + квазистатическая с ВЧ
+                                         (Е7-12, CG, 1 МГц): hf.csv (§11), acquisition
+                                         с --derive-voltage, КОП-журнал Е7-12;
+                                         --mtype: qs | qs_hf | hf_zero | hf_bias —
+                                         4 разновидности на двух приборах (таблица
+                                         типов; --hf — сокращение --mtype qs_hf);
   python qscvHF_b2910bl712.py --self-check  самопроверка таблиц: валидация, план
-                                         ветвей, безопасные операции — таблицы
-                                         ищут ошибки в себе и в программе;
+                                         ветвей, типы измерения, безопасные
+                                         операции — таблицы ищут ошибки в себе
+                                         и в программе;
   python qscvHF_b2910bl712.py --help       справка.
 
   ИНТЕРФЕЙС — ЕДИНЫЙ ДОКУМЕНТ ОПЫТА, НЕ ВКЛАДКИ (порт page.tsx v1.4.0):
   полотно фиксированной ширины, вертикальная прокрутка, порядок опыта
   (оборудование → паспорт → верификация → измерение (SMU + ВЧ на одном
   листе) → результаты → анализ → журнал → SCPI → справка), якорное
-  оглавление слева. ВЧ опция (Е7-12) — в секции «Измерение (§7)» рядом с
-  режимом SMU: совмещённый опыт QS+HF (METHOD.pdf) — один опыт на одном
-  DUT, запуск общей кнопкой измерения. Графики интерактивные: перекрестие-
-  отсчёт, зум колесом с привязкой к курсору, панорама, сброс двойным
-  щелчком, лин/лог оси (порт InteractiveChart.tsx).
+  оглавление слева. Приборы и тип измерения — панель в секции «Измерение
+  (§7)»: конфигурации VISA B2910BL и Е7-12 РЯДОМ (у каждого — своя кнопка
+  «Подключить»; у Е7-12 — собственный ресурс UsbGpib V2 + КОП-адрес + тест
+  ЗАП), тип измерения задаётся там же (4 разновидности, таблица типов).
+  Графики интерактивные: перекрестие-отсчёт, зум колесом с привязкой
+  к курсору, панорама, сброс двойным щелчком, лин/лог оси (порт
+  InteractiveChart.tsx).
 
   РАМПА С ВЫНОСОМ (v1.4.0, защита E7-12): физически исполняемая рампа шире
   отчётного участка [V_нач, V_кон] на guardSteps шагов с каждой стороны:
@@ -88,6 +94,23 @@
     приборы, «ноль» — область меньше МЗР (замещение: число чуть меньше
     МЗР и значительно больше 0, знак сохраняется), «inf» — ограничение
     максимумом шкалы, nan — отказ по имени Refusal, не подстановка.
+
+  ПРИБОРЫ И ТИП ИЗМЕРЕНИЯ (v1.6.0): конфигурации VISA ОБОИХ приборов
+  находятся РЯДОМ — панель «Приборы и тип измерения» в секции «Измерение
+  (§7)»: слева B2910BL (SMU, режим симуляции/прибора), справа Е7-12 (RLC,
+  СОБСТВЕННЫЙ VISA-ресурс UsbGpib V2 + КОП-адрес + «Подключить»/«Отключить»
+  + тест ЗАП). ТИП ИЗМЕРЕНИЯ ЗАДАЁТСЯ ТАМ ЖЕ — 4 разновидности на двух
+  приборах, все данные в ТАБЛИЦЕ MEASUREMENT_TYPE_TABLE (v1.6.0):
+  1) квазистатическая (только B2910BL; Е7-12 ОБЕСТОЧЕН вручную);
+  2) квазистатическая с ВЧ — нойзшейпинг 1 МГц квазистатической методики
+     (оба прибора, совмещённый опыт QS+HF, METHOD.pdf);
+  3) ВЧ без смещения (только Е7-12, DUT при 0 В);
+  4) ВЧ со смещением (B2910BL ведёт рампу смещения, Е7-12 измеряет Cp‖Gp
+     на каждом плато; QS-ток не измеряется).
+  1 МГц — НЕОТКЛЮЧАЕМЫЙ АППАРАТНЫЙ ГЕНЕРАТОР Е7-12: программного выключения
+  нет и быть не может; «отключить 1 МГц» = СНЯТЬ ПИТАНИЕ Е7-12 (сетевым
+  выключателем, руками). Поэтому тип без Е7-12 — это тип, где Е7-12
+  обесточен вручную; типы «ВЧ …» — Е7-12 под питанием, несущая есть всегда.
 
   ЗАЩИТА Е7-12 (ПРОБОЙ DUT) — ПРОГРАММНАЯ, ТОЛЬКО ПО ДАННЫМ SMU (v1.4.0):
   единственный датчик DC-утечки — B2910BL (Е7-12 утечку не видит в
@@ -136,7 +159,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 APP_TITLE = ("QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V (фемтофарады) "
              "+ ВЧ C-V (Е7-12) · единый документ опыта")
 
@@ -2203,6 +2226,23 @@ DIRECTION_TABLE: Dict[str, DirectionRule] = {
 #: Имена направлений — ключи таблицы (для валидации directions и GUI).
 DIRECTION_NAMES = tuple(DIRECTION_TABLE)
 
+#: Направления вне таблицы (точка без движения по рампе) — подписи по месту:
+#: «hold» — ВЧ-точка без смещения (тип hf_zero): DUT покоится, рампы нет.
+_OUT_OF_TABLE_DIRECTION_LABELS: Dict[str, str] = {"hold": "0 В (покой)"}
+
+
+def direction_short(direction: str) -> str:
+    """Подпись направления — ДАННЫЕ таблицы DIRECTION_TABLE (v1.6.0).
+
+    Направление вне таблицы помечается по месту (_OUT_OF_TABLE_DIRECTION_
+    LABELS), а не молчит и не угадывается: таблица называет незнакомца
+    именем, а не прячет его. Используется GUI и журналами вместо
+    inline-условий «прямой if forward else обратный»."""
+    rule = DIRECTION_TABLE.get(direction)
+    if rule is not None:
+        return rule.short
+    return _OUT_OF_TABLE_DIRECTION_LABELS.get(direction, direction)
+
 
 @dataclass(frozen=True)
 class BranchProtection:
@@ -2995,6 +3035,264 @@ def aperture_suppression(aperture_s: float, freq_hz: float = E712_FREQUENCY_HZ) 
     return abs(math.sin(x_) / x_)
 
 
+# ============================== Таблица типов измерения ==============================
+# ============================== (v1.6.0: 4 разновидности на двух приборах) ============
+#
+# Тип измерения — НЕ ветвление в коде, а СТРОКА ТАБЛИЦЫ. Раньше «ВЧ опция»
+# была чекбоксом в недрах секции измерения, а конфигурация подключения
+# Е7-12 (СОБСТВЕННЫЙ VISA-ресурс + КОП-адрес) пряталась в её паспорте —
+# подключение Е7-12 вообще не имело кнопки. Теперь:
+#   * конфигурации VISA ОБОИХ приборов — РЯДОМ (панель «Приборы и тип
+#     измерения»: слева B2910BL, справа Е7-12, у каждого «Подключить»);
+#   * тип измерения задаётся ТАМ ЖЕ — 4 разновидности на двух приборах;
+#   * движок, валидация запуска, подписи кнопок, видимость секции ВЧ —
+#     ПРОГОН ПО ТАБЛИЦЕ (движок не ветвится по типам сам: он читает
+#     smu/e712/qs/hf/smu_bias правила строки).
+# Таблица самопроверяется (measurement_type_self_check): 1 МГц принадлежит
+# только Е7-12, QS-ток измеряет только B2910BL, развёртку ведёт только
+# SMU, тип без Е7-12 ровно один (иначе исчезает различие типов) — таблица
+# находит ошибки и в себе, и в программе под её управлением.
+#
+# 1 МГц — НЕОТКЛЮЧАЕМЫЙ АППАРАТНЫЙ ГЕНЕРАТОР Е7-12: программного выключения
+# несущей не существует; «отключение 1 МГц» — это отключение ПИТАНИЯ Е7-12,
+# явное и руками (сетевой выключатель). Отсюда семантика строк: тип без
+# Е7-12 (qs) — прибор ОБЕСТОЧЕН вручную (несущей физически нет); типы с
+# Е7-12 — прибор под питанием, несущая есть ВСЕГДА (и работает нойзшейпинг
+# квазистатической методики либо ВЧ-измерение как есть).
+
+
+@dataclass(frozen=True)
+class MeasurementTypeRule:
+    """Правило типа измерения — строка таблицы типов, не код (v1.6.0).
+
+    Роли приборов: smu — B2910BL участвует; e712 — Е7-12 участвует (под
+    питанием, несущая 1 МГц есть); роли измерения: qs — квазистатическое
+    измерение тока (апертуры, протокол A/B, анализ); hf — ВЧ-измерение
+    Е7-12 (CG, 1 МГц, нойзшейпинг или самостоятельное); smu_bias — B2910BL
+    ведёт развёртку смещения. hwReady — аппаратный путь реализован (для
+    режима «Прибор»: остальное — только симуляция ВЧ-части)."""
+    key: str
+    label: str          # подпись радиокнопки в GUI
+    short: str          # краткое имя для статусов/сообщений
+    smu: bool           # B2910BL участвует
+    e712: bool          # Е7-12 участвует (под питанием => 1 МГц есть)
+    qs: bool            # QS-измерение тока B2910BL (апертуры/анализ)
+    hf: bool            # ВЧ-измерение Е7-12 (CG, 1 МГц)
+    smu_bias: bool      # B2910BL ведёт развёртку смещения
+    hwReady: bool       # аппаратный путь (режим «Прибор») реализован
+    runButton: str      # подпись кнопки запуска (GUI)
+    note: str           # смысл типа: для GUI и самопроверки согласованности
+
+
+#: ТАБЛИЦА ТИПОВ ИЗМЕРЕНИЯ: 4 разновидности на двух приборах (v1.6.0).
+#: Порядок строк = порядок радиокнопок GUI (прогон по таблице, не список).
+MEASUREMENT_TYPE_TABLE: Dict[str, MeasurementTypeRule] = {
+    "qs": MeasurementTypeRule(
+        key="qs", label="Квазистатическая C–V", short="QS",
+        smu=True, e712=False, qs=True, hf=False, smu_bias=True, hwReady=True,
+        runButton="▶ Выполнить квазистатическую C–V",
+        note="Только B2910BL. Е7-12 ОБЕСТОЧЕН вручную (сетевой выключатель): "
+             "1 МГц — неотключаемый аппаратный генератор, «отключение 1 МГц» "
+             "— это снятие питания Е7-12 руками, программного пути нет."),
+    "qs_hf": MeasurementTypeRule(
+        key="qs_hf", label="Квазистатическая с ВЧ (нойзшейпинг 1 МГц)", short="QS+HF",
+        smu=True, e712=True, qs=True, hf=True, smu_bias=True, hwReady=False,
+        runButton="▶ Выполнить QS + HF (совмещённый опыт)",
+        note="Оба прибора, ОДИН опыт (METHOD.pdf): B2910BL — ступенчатое "
+             "смещение и QS-ток апертурами (протокол B); Е7-12 — Cp‖Gp на "
+             "несущей 1 МГц на каждом плато: нойзшейпинг 1 МГц квазистатической "
+             "методики. Смещение от Е7-12 не используется никогда."),
+    "hf_zero": MeasurementTypeRule(
+        key="hf_zero", label="ВЧ без смещения (0 В)", short="HF@0В",
+        smu=False, e712=True, qs=False, hf=True, smu_bias=False, hwReady=True,
+        runButton="▶ Выполнить ВЧ измерение при 0 В",
+        note="Только Е7-12, смещения нет вовсе: DUT покоится при 0 В, "
+             "одиночная точка Cp‖Gp на 1 МГц с усреднением. Рампа, паспорт "
+             "QS и защита не участвуют (движению нет — защищать нечего)."),
+    "hf_bias": MeasurementTypeRule(
+        key="hf_bias", label="ВЧ со смещением (рампа B2910BL)", short="HF+bias",
+        smu=True, e712=True, qs=False, hf=True, smu_bias=True, hwReady=False,
+        runButton="▶ Выполнить ВЧ C–V со смещением",
+        note="Оба прибора: B2910BL ведёт рампу смещения (без QS-апертур), "
+             "Е7-12 измеряет Cp‖Gp на 1 МГц на каждом плато. Итог — только "
+             "ВЧ C-V кривая; QS C-V не строится (ток не измеряется)."),
+}
+
+#: Ключи таблицы типов (для валидации mtype, GUI и CLI).
+MEASUREMENT_TYPE_KEYS = tuple(MEASUREMENT_TYPE_TABLE)
+
+
+def measurement_type_rule(mtype: Optional[str], e712_present: bool) -> MeasurementTypeRule:
+    """Правило типа по ключу; mtype=None — вывод по наличию Е7-12 (v1.6.0).
+
+    Совместимость прежних вызовов: без явного типа движок выбирает qs_hf,
+    если передан паспорт Е7-12, иначе qs. Пустая строка — НЕ «не задан»,
+    а испорченный ключ: отказ по имени (пустой ключ ≠ вывод). Несогласованность
+    данных со строкой таблицы (e712 передан, а тип без Е7-12, и наоборот) —
+    ОТКАЗ ПО ИМЕНИ, не тихое угадывание: таблица управляет, данные ей
+    не противоречат."""
+    if mtype is not None and not mtype.strip():
+        raise Refusal("таблица типов измерения", f"тип {mtype!r}",
+                      ", ".join(MEASUREMENT_TYPE_KEYS),
+                      hint="пустой ключ типа — не «не задан», а испорченный ключ")
+    key = mtype or ("qs_hf" if e712_present else "qs")
+    rule = MEASUREMENT_TYPE_TABLE.get(key)
+    if rule is None:
+        raise Refusal("таблица типов измерения", f"тип {key!r}",
+                      ", ".join(MEASUREMENT_TYPE_KEYS),
+                      hint="ключ типа вне MEASUREMENT_TYPE_TABLE")
+    if rule.hf != e712_present:
+        raise Refusal(
+            "таблица типов измерения", f"тип {rule.key!r} (e712={'да' if rule.hf else 'нет'})",
+            f"паспорт Е7-12 {'передан' if e712_present else 'НЕ передан'}",
+            hint="строка таблицы и данные расходятся: тип с hf требует e712, "
+                 "тип без hf его запрещает")
+    return rule
+
+
+def measurement_type_self_check() -> List[str]:
+    """Таблица типов измерения ищет ошибки в себе и в программе (v1.6.0).
+
+    Четыре разновидности на двух приборах заявлены СТРОГО: (1) ровно 4
+    строки — и РАЗНЫЕ по ролям приборов (2^2: {smu}, {smu,e712}, {e712} —
+    пара {ничего} не имеет смысла); (2) 1 МГц принадлежит только Е7-12:
+    hf ⇒ e712 (несущая существует, пока прибор под питанием; «отключение
+    1 МГц» — снятие питания руками, программного пути нет); (3) QS-ток
+    измеряет только B2910BL: qs ⇒ smu; (4) развёртку смещения ведёт только
+    SMU: smu_bias ⇒ smu; (5) измерение есть всегда: qs или hf; (6) тип без
+    Е7-12 РОВНО один — «квазистатическая» (иначе исчезает различие типов:
+    1 МГц либо есть, либо прибор обесточен); (7) нойзшейпинг (qs и hf
+    вместе) — ровно один тип qs_hf; (8) «ВЧ без смещения» — тип без SMU и
+    без развёртки (DUT покоится при 0 В), «ВЧ со смещением» — SMU есть,
+    QS-тока нет; (9) уникальность ключей/меток/кнопок; (10) встречная
+    сверка с программой: ключи CLI/GUI — из MEASUREMENT_TYPE_KEYS, движок
+    принимает каждый ключ (execute_measurement диспетчеризует по таблице).
+    Возвращает находки; исключений не бросает."""
+    out: List[str] = []
+    t = MEASUREMENT_TYPE_TABLE
+    # (1) ровно четыре разновидности — и РАЗЛИЧИМЫЕ ПОЛНЫМИ правилами
+    # (роли приборов + роли измерений: smu, e712, qs, hf, smu_bias — вектор
+    # строки; одних приборов мало: qs_hf и hf_bias оба на двух приборах,
+    # их различает роль измерения qs)
+    if len(t) != 4:
+        out.append(f"заявлено 4 разновидности, в таблице {len(t)}: "
+                   f"{list(t)}")
+    rule_vectors = {(r.smu, r.e712, r.qs, r.hf, r.smu_bias) for r in t.values()}
+    if len(rule_vectors) != len(t):
+        out.append(f"правила типов не различают все строки "
+                   f"(приборы+измерения): {sorted(rule_vectors)}")
+    for r in t.values():
+        if not (r.smu or r.e712):
+            out.append(f"тип {r.key}: без приборов — измерять нечем")
+    # (2) 1 МГц принадлежит только Е7-12
+    for r in t.values():
+        if r.hf and not r.e712:
+            out.append(f"тип {r.key}: hf без e712 — несущая 1 МГц живёт в Е7-12, "
+                       "отдельно от прибора её не измерить")
+        # (3) QS-ток измеряет только B2910BL
+        if r.qs and not r.smu:
+            out.append(f"тип {r.key}: qs без smu — QS-ток измеряет B2910BL, "
+                       "никто больше")
+        # (4) развёртку ведёт только SMU
+        if r.smu_bias and not r.smu:
+            out.append(f"тип {r.key}: smu_bias без smu — развёртку смещения "
+                       "ведёт B2910BL")
+        # (5) измерение есть всегда
+        if not r.qs and not r.hf:
+            out.append(f"тип {r.key}: ни qs, ни hf — запуск без измерения")
+        if r.key != r.key.strip() or not r.key:
+            out.append(f"ключ типа {r.key!r} пуст или с пробелами")
+        for name, text in (("label", r.label), ("short", r.short),
+                           ("runButton", r.runButton), ("note", r.note)):
+            if not text or not text.strip():
+                out.append(f"тип {r.key}: пустое поле {name}")
+    # (6) тип без Е7-12 ровно один — «квазистатическая»
+    no_e712 = [r.key for r in t.values() if not r.e712]
+    if no_e712 != ["qs"]:
+        out.append(f"тип без Е7-12 обязан быть один и только «qs» (1 МГц "
+                   f"выключается только снятием питания вручную): {no_e712}")
+    # (7) нойзшейпинг — ровно один тип
+    both = [r.key for r in t.values() if r.qs and r.hf]
+    if both != ["qs_hf"]:
+        out.append(f"тип с qs и hf вместе (нойзшейпинг 1 МГц квазистатической "
+                   f"методики) обязан быть один — «qs_hf»: {both}")
+    # (8) семантика «ВЧ без смещения» / «ВЧ со смещением»
+    if "hf_zero" in t:
+        r = t["hf_zero"]
+        if r.smu or r.smu_bias or r.qs:
+            out.append(f"тип hf_zero: DUT покоится при 0 В — без SMU, без "
+                       f"развёртки, без QS (smu={r.smu}, smu_bias={r.smu_bias}, "
+                       f"qs={r.qs})")
+    else:
+        out.append("тип hf_zero отсутствует: «ВЧ без смещения» не задан")
+    if "hf_bias" in t:
+        r = t["hf_bias"]
+        if not (r.smu and r.e712 and r.hf and not r.qs):
+            out.append(f"тип hf_bias: смещение от SMU + ВЧ от Е7-12 без QS "
+                       f"(smu={r.smu}, e712={r.e712}, hf={r.hf}, qs={r.qs})")
+    else:
+        out.append("тип hf_bias отсутствует: «ВЧ со смещением» не задан")
+    # (9) уникальность подписей
+    for attr in ("label", "short", "runButton"):
+        vals = [getattr(r, attr) for r in t.values()]
+        if len(set(vals)) != len(vals):
+            out.append(f"поле {attr} типов не уникально: {vals}")
+    # (10) встречная сверка с программой: движок принимает каждый ключ и
+    # согласует e712 с правилом; пустой/чужой ключ — отказ; None — вывод
+    for key in MEASUREMENT_TYPE_KEYS:
+        try:
+            rule = measurement_type_rule(key, MEASUREMENT_TYPE_TABLE[key].hf)
+            if rule.key != key:
+                out.append(f"measurement_type_rule({key!r}) вернула {rule.key!r}")
+        except Refusal as e:
+            out.append(f"measurement_type_rule({key!r}) отказала: {e}")
+    for key in ("", "   ", "qs_hf?"):
+        try:
+            measurement_type_rule(key, False)
+            out.append(f"measurement_type_rule({key!r}) приняла испорченный ключ")
+        except Refusal:
+            pass
+    if measurement_type_rule(None, True).key != "qs_hf":
+        out.append("вывод по умолчанию сломан: None + e712 должно давать qs_hf")
+    if measurement_type_rule(None, False).key != "qs":
+        out.append("вывод по умолчанию сломан: None без e712 должно давать qs")
+    return out
+
+
+def hf_records_for_plateau(run_label: str, direction: str, step: int,
+                           dut: DutModel, e712: E712Config,
+                           rng: Callable[[], float], vd_hf: float, vd_aft: float,
+                           plateau_start_s: float, plateau_end_s: float) -> List[HfRecord]:
+    """ВЧ-записи Е7-12 (CG, 1 МГц) на плато — ОБЩАЯ операция всех hf-строк
+    таблицы типов (qs_hf, hf_zero, hf_bias): ОДНА физическая операция —
+    ОДНА реализация (v1.6.0).
+
+    Окна: n = averages запуск ЗАП с границей синхронизации timeBoundS_s
+    (внутри плато — insidePlateau); шум Е7-12 (uC_rel, uGAbs_S) и квант
+    показания 5 знаками (quantize5); V_DUT на плато — vd_hf, дрейф к концу
+    шага — vd_aft (vdcDiff_V, §11 --derive-voltage)."""
+    omega = 2.0 * math.pi * E712_FREQUENCY_HZ
+    n_hf = max(1, int(e712.averages))
+    records: List[HfRecord] = []
+    for n_i in range(n_hf):
+        w_start = plateau_start_s + e712.timeBoundS_s + n_i * e712.cycleTime_s
+        w_end = w_start + e712.cycleTime_s
+        inside = (w_start - e712.timeBoundS_s >= plateau_start_s - 1e-12 and
+                  w_end + e712.timeBoundS_s <= plateau_end_s + 1e-12)
+        g_true, _b_true, cp_true = hf_admittance(dut, vd_hf, omega)
+        g_q = quantize5(g_true + gauss(rng) * e712.uGAbs_S)
+        c_q = quantize5(cp_true * (1.0 + gauss(rng) * e712.uC_rel))
+        records.append(HfRecord(
+            run=run_label, direction=direction, step=step,
+            start_s=w_start, end_s=w_end,
+            plateauStart_s=plateau_start_s, plateauEnd_s=plateau_end_s,
+            frequency_Hz=E712_FREQUENCY_HZ, g_S=g_q,
+            b_S=omega * c_q, vacRms_V=e712.vacRms_V, vdc_V=vd_hf,
+            cP_F=c_q, insidePlateau=inside,
+            vdcDiff_V=vd_hf - vd_aft))
+    return records
+
+
 # ============================== Офлайн-анализатор (порт analysis.ts / qscv_final.py) ==============================
 #
 # Чистые функции. Нарушения данных собираются в flags 'DATA_INVALID:…' / 'INVALID_UI'
@@ -3717,26 +4015,41 @@ def _new_run_id() -> str:
 
 def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                         progress: Optional[Callable[[str], bool]] = None,
-                        e712: Optional[E712Config] = None) -> List[RunResult]:
+                        e712: Optional[E712Config] = None,
+                        mtype: Optional[str] = None) -> List[RunResult]:
     """Выполнение последовательности (§7): циклы × направления × шаги (симуляция).
 
     progress(direction_label, ...) — необязательный колбэк после каждого шага;
     возврат False из колбэка немедленно останавливает последовательность
     (кнопка «Стоп» в GUI).
 
-    Совмещённый опыт QS+HF (METHOD.pdf): при e712 != None на каждом плато шага
-    выполняются HF-измерения Е7-12 (CG, 1 МГц): записи с окнами на плато,
-    реконструкция концов шага V_DUT = V_S − R·I_bias (§11 --derive-voltage),
-    состояние ветвей релаксирует и через выдержку плато. QS-часть — та же
-    точная аналитика (идеальное 4-проводное измерение); влияние 20 кОм —
-    в реконструкции концов и диагностике τ=R·C (§2, §5)."""
-    validate_config(cfg)
-    if e712 is not None:
+    ТИП ИЗМЕРЕНИЯ — СТРОКА ТАБЛИЦЫ MEASUREMENT_TYPE_TABLE (v1.6.0):
+    движок читает роли правила (smu/e712/qs/hf/smu_bias), а не ветвится по
+    типам сам. mtype=None — вывод по наличию e712 (qs_hf/qs — прежние
+    вызовы). Типы: qs — квазистатическая (B2910BL, Е7-12 обесточен вручную);
+    qs_hf — квазистатическая с ВЧ, нойзшейпинг 1 МГц квазистатической
+    методики (METHOD.pdf: e712 != None на каждом плато шага — HF-измерения
+    Е7-12 (CG, 1 МГц), записи с окнами на плато, реконструкция концов шага
+    V_DUT = V_S − R·I_bias (§11 --derive-voltage), состояние ветвей
+    релаксирует и через выдержку плато; QS-часть — та же точная аналитика
+    (идеальное 4-проводное измерение); влияние 20 кОм — в реконструкции
+    концов и диагностике τ=R·C (§2, §5)); hf_zero — ВЧ без смещения (только
+    Е7-12, DUT при 0 В, без рампы — отдельный путь _execute_hf_zero);
+    hf_bias — ВЧ со смещением: рампу ведёт B2910BL, на каждом плато —
+    HF-записи Е7-12, QS-ток НЕ измеряется (апертур и анализа нет —
+    шаг без QS по определению типа)."""
+    rule = measurement_type_rule(mtype, e712 is not None)
+    if rule.hf:
         validate_e712(e712)
-        if cfg.protocol != "aperture_charge":
-            raise ValueError("Совмещённый опыт QS+HF требует протокол B "
-                             "(aperture_charge): несколько апертурных средних "
-                             "на шаг (METHOD §3)")
+    if rule.key == "hf_zero":
+        # ВЧ без смещения: рампы и паспорта QS нет по определению типа —
+        # отдельный путь (одиночная точка Cp‖Gp при 0 В).
+        return _execute_hf_zero(dut, e712, seed=seed, progress=progress)
+    validate_config(cfg)
+    if rule.qs and rule.hf and cfg.protocol != "aperture_charge":
+        raise ValueError("Совмещённый опыт QS+HF требует протокол B "
+                         "(aperture_charge): несколько апертурных средних "
+                         "на шаг (METHOD §3)")
     rng = mulberry32(seed)
     noise_ui, noise_offset = smu_noise_config(cfg)
     aperture = aperture_from_config(cfg)
@@ -3747,11 +4060,17 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
 
     # ---- Рампа (вынос + режим задания): период шага из расписания (v1.4.0) ----
     # Период шага: апертуры/переход (§5) + выдержка плато ВЧ (Е7-12, METHOD §9).
+    # Таблица типов (v1.6.0): у hf_bias-шагов апертур нет — базовый период
+    # шага = переход (tranDelay + tranTime), выдержка плато ВЧ та же.
     n_hf_cfg = max(1, int(e712.averages)) if e712 is not None else 0
     t_hf_hold = (2 * e712.timeBoundS_s + n_hf_cfg * e712.cycleTime_s
                  if e712 is not None else 0.0)
-    schedule_period_s = (max(win_b[-1], cfg.tranDelay_s + cfg.tranTime_s) if is_proto_b
-                         else cfg.trigInterval_s) + t_hf_hold
+    if rule.qs:
+        base_period_s = (max(win_b[-1], cfg.tranDelay_s + cfg.tranTime_s)
+                         if is_proto_b else cfg.trigInterval_s)
+    else:
+        base_period_s = cfg.tranDelay_s + cfg.tranTime_s
+    schedule_period_s = base_period_s + t_hf_hold
     ramp_plan = build_ramp_plan(cfg, schedule_period_s)
     g_guard = ramp_plan.guardSteps
     v_step = ramp_plan.vStepUsed_V
@@ -4003,6 +4322,67 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
 
         return step, state_after, stop
 
+    def run_step_hf(direction: str, k: int, v_prev: float, v_next: float,
+                   pre_settled: bool) -> Tuple[StepResult, ModelState, Optional[str]]:
+        """Шаг типа «ВЧ со смещением» (hf_bias, v1.6.0 — таблица типов).
+
+        Рампу ведёт B2910BL (smu_bias=True), QS-ток НЕ измеряется
+        (qs=False): апертур и анализа нет ПО ОПРЕДЕЛЕНИЮ ТИПА — флаг
+        HF_ONLY_STEP, пригодность для пар отключена. Профиль шага: переход
+        (tranDelay + tranTime) + выдержка плато ВЧ (2·tbound + n·cycleTime
+        + extraDwell); на плато — ВЧ-записи Е7-12 (ОБЩАЯ
+        hf_records_for_plateau всех hf-строк таблицы). Возвращает состояние
+        ПОСЛЕ выдержки плато (ветви релаксируют и во время ВЧ-измерений)."""
+        nonlocal state
+        r_bias = e712.rBias_ohm
+        n_hf = max(1, int(e712.averages))
+        t_hold = (2 * e712.timeBoundS_s + n_hf * e712.cycleTime_s
+                  + extra_dwell_s)
+        tran_end = cfg.tranDelay_s + cfg.tranTime_s
+        plateau_start = tran_end
+        plateau_end = tran_end + t_hold
+        # Переход v_prev → v_next — точное распространение состояния (§7).
+        knots_tran = [VoltKnot(0.0, v_prev), VoltKnot(cfg.tranDelay_s, v_prev),
+                      VoltKnot(tran_end, v_next)]
+        walk_tran = walk_profile(knots_tran, state, [], dut)
+        state_tran = walk_tran.stateEnd
+        # Выдержка плато: релаксация при v_next во время ВЧ-измерений.
+        knots_hold = [VoltKnot(0.0, v_next), VoltKnot(t_hold, v_next)]
+        walk_hold = walk_profile(knots_hold, state_tran, [mk_range(0.0, t_hold)], dut)
+        state_plateau = walk_hold.stateEnd
+        # Концы шага (§11 --derive-voltage): V_DUT = V_S − R·I_bias
+        _, i_bef, vd_bef = bias_endpoint(dut, state.x, v_prev, r_bias)
+        _, i_aft, vd_aft = bias_endpoint(dut, state_tran.x, v_next, r_bias)
+        _, i_hf, vd_hf = bias_endpoint(dut, state_plateau.x, v_next, r_bias)
+        step = StepResult(
+            step=k, direction=direction,
+            vBefore_V=vd_bef, vAfter_V=vd_aft,
+            vMid_V=(vd_bef + vd_aft) / 2.0, dv_V=vd_aft - vd_bef,
+            preSettled=pre_settled, apertures=[], gaps_s=[], gapDuration_s=0.0,
+            qObs_C=0.0, uQ_C=0.0, qGapModel_C=0.0, qGapBound_C=0.0,
+            qCorrected_C=0.0, cSec_F=0.0, uC_F=0.0,
+            tailB_A=0.0, tailS_A_s=0.0, tailUB_A=0.0, tailUS_A_s=0.0,
+            tailOk=True, fit=None,
+            wPort_J=walk_tran.wPort + walk_hold.wPort,
+            dU_J=walk_tran.dU + walk_hold.dU,
+            dissipated_J=walk_tran.dissipated + walk_hold.dissipated,
+            energyResidual_J=walk_tran.residual + walk_hold.residual,
+            flags=["HF_ONLY_STEP"], usableForPair=False,
+            vSourceBefore_V=v_prev, vSourceAfter_V=v_next,
+            iBiasBefore_A=i_bef, iBiasAfter_A=i_aft, rBias_ohm=r_bias,
+            hf=hf_records_for_plateau(
+                run.label, direction, k, dut, e712, rng,
+                vd_hf, vd_aft, plateau_start, plateau_end))
+        if any(not r_.insidePlateau for r_ in step.hf):
+            step.flags.append("HF_NOT_ON_PLATEAU")
+        # §11: дрейф V_DUT на плато против конца шага — без QS-апертур
+        # сравнение с ΔV шага не определено — метка по дрейфу плато (шаг 1 мВ).
+        if step.hf and abs(step.hf[0].vdcDiff_V) > 0.01 * max(abs(step.dv_V), 1e-3):
+            step.flags.append("HF_DC_MISMATCH")
+        # Состояние на следующий шаг — после выдержки плато.
+        state = state_plateau
+        return step, state_plateau, None
+
     # ---- План ветвей УЖЕ СОБРАН по таблице DIRECTION_TABLE (build_branch_plan):
     # циклы × направления, у каждой ветви — защита (границы рампы, вынос,
     # предел системы). Физическая ветвь = вынос guardSteps шагов за ОБЕ
@@ -4048,14 +4428,19 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
             # рампы лечит и это: первый ОТЧЁТНЫЙ шаг имеет g защитных шагов до себя.
             pre_settled = prebias_confirmed if is_first_overall else k > 0
             state_before = state
-            step, state_after, stop = run_step(branch.direction, k, v_prev, v_next, pre_settled)
-            state = state_after
             if run is None:
                 run = make_run(branch.direction, branch.cycle)
                 runs.append(run)
                 run.rampInfo = ramp_info
                 if branch.injected and branch.reversalFrom is not None:
                     run.reversal = branch.reversalFrom  # метка: ветвь начата защитой
+            # Таблица типов (v1.6.0): шаг С QS-измерением (qs/qs_hf) или
+            # ВЧ-шаг без QS (hf_bias). Движок читает роли правила строки.
+            if rule.qs:
+                step, state_after, stop = run_step(branch.direction, k, v_prev, v_next, pre_settled)
+            else:
+                step, state_after, stop = run_step_hf(branch.direction, k, v_prev, v_next, pre_settled)
+            state = state_after
 
             # Защитный шаг рампы: середина вне отчётного участка [V_нач, V_кон]
             is_guard = (ramp_plan.guardSteps > 0 and
@@ -4066,8 +4451,10 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                 if "RAMP_GUARD" not in step.flags:
                     step.flags.append("RAMP_GUARD")
 
-            # ---- Совмещённый опыт QS+HF (METHOD.pdf): HF на плато шага ----
-            if e712 is not None:
+            # ---- Совмещённый опыт QS+HF (METHOD.pdf): HF на плато шага QS ----
+            # (таблица типов: qs=True и hf=True — нойзшейпинг 1 МГц; запись
+            # ВЧ — ОБЩАЯ hf_records_for_plateau всех hf-строк таблицы)
+            if e712 is not None and rule.qs:
                 r_bias = e712.rBias_ohm
                 n_hf = max(1, int(e712.averages))
                 t_hold = (2 * e712.timeBoundS_s + n_hf * e712.cycleTime_s
@@ -4081,23 +4468,9 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                 omega = 2.0 * math.pi * E712_FREQUENCY_HZ
                 plateau_start = max(win_b[-1], cfg.tranDelay_s + cfg.tranTime_s)
                 plateau_end = plateau_start + t_hold
-                records: List[HfRecord] = []
-                for n_i in range(n_hf):
-                    w_start = plateau_start + e712.timeBoundS_s + n_i * e712.cycleTime_s
-                    w_end = w_start + e712.cycleTime_s
-                    inside = (w_start - e712.timeBoundS_s >= plateau_start - 1e-12 and
-                              w_end + e712.timeBoundS_s <= plateau_end + 1e-12)
-                    g_true, _b_true, cp_true = hf_admittance(dut, vd_hf, omega)
-                    g_q = quantize5(g_true + gauss(rng) * e712.uGAbs_S)
-                    c_q = quantize5(cp_true * (1.0 + gauss(rng) * e712.uC_rel))
-                    records.append(HfRecord(
-                        run=run.label, direction=branch.direction, step=k,
-                        start_s=w_start, end_s=w_end,
-                        plateauStart_s=plateau_start, plateauEnd_s=plateau_end,
-                        frequency_Hz=E712_FREQUENCY_HZ, g_S=g_q,
-                        b_S=omega * c_q, vacRms_V=e712.vacRms_V, vdc_V=vd_hf,
-                        cP_F=c_q, insidePlateau=inside,
-                        vdcDiff_V=vd_hf - vd_aft))
+                records = hf_records_for_plateau(
+                    run.label, branch.direction, k, dut, e712, rng,
+                    vd_hf, vd_aft, plateau_start, plateau_end)
                 step.hf = records
                 step.vSourceBefore_V = v_prev
                 step.vSourceAfter_V = v_next
@@ -4146,18 +4519,32 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                     isGuard=is_guard))
                 if run.rBias_ohm is None:
                     run.rBias_ohm = r_bias
-            elif extra_dwell_s > 0:
+            elif rule.qs and extra_dwell_s > 0:
                 # Выдержка плато сверх расписания (режим «шаг и скорость»):
-                # DUT релаксирует и во время выдержки.
+                # DUT релаксирует и во время выдержки. (hf_bias: выдержка уже
+                # внутри run_step_hf — второго раза не нужно.)
                 state = relax_state(state_after, v_next, extra_dwell_s, dut)
 
             run.steps.append(step)
-            run.cvCurve.append(CvPoint(
-                vMid_V=step.vMid_V, cSec_F=step.cSec_F, uC_F=step.uC_F,
-                cSecTrue_F=step.truth.cSecTrue_F if step.truth else None,
-                direction=branch.direction, usable=step.usableForPair,
-                isGuard=is_guard,
-            ))
+            if rule.qs:
+                run.cvCurve.append(CvPoint(
+                    vMid_V=step.vMid_V, cSec_F=step.cSec_F, uC_F=step.uC_F,
+                    cSecTrue_F=step.truth.cSecTrue_F if step.truth else None,
+                    direction=branch.direction, usable=step.usableForPair,
+                    isGuard=is_guard,
+                ))
+            elif step.hf:
+                # hf_bias: QS-кривой нет по определению типа — точка только на
+                # ВЧ-кривой (Cp‖Gp на плато); C_sec не строится (§9 не нарушается).
+                c_mean = smean([r_.cP_F for r_ in step.hf], step.flags, "cP")
+                g_mean = smean([r_.g_S for r_ in step.hf], step.flags, "gP")
+                run.hfCurve.append(HfCurvePoint(
+                    vdc_V=(step.hf[0].vdc_V if step.hf else step.vAfter_V),
+                    cP_F=c_mean, g_S=g_mean, direction=branch.direction,
+                    insidePlateau=all(r_.insidePlateau for r_ in step.hf),
+                    usable=(step.preSettled
+                            and all(r_.insidePlateau for r_ in step.hf)),
+                    isGuard=is_guard))
             run.wPortTotal_J += step.wPort_J
             run.dUTotal_J += step.dU_J
             run.dissipatedTotal_J += step.dissipated_J
@@ -4170,16 +4557,24 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
 
             # ---- Защита: непрерывное наблюдение производной утечки (после шага) ----
             if detector is not None and not stop:
-                # Установившаяся утечка L_k: оценка хвоста апертур (протокол B);
-                # протокол A — ток единственного окна. С ней — неопределённость
-                # оценки: σ(a_p) детектора получает аналитический этаж.
-                if is_proto_b:
-                    i_leak = step.tailB_A
-                    u_leak = step.tailUB_A
+                # Установившаяся утечка L_k — по таблице типов (v1.6.0):
+                # QS-шаги (qs/hf_bias) — оценка хвоста апертур (протокол B)
+                # или ток единственного окна (протокол A), с ней —
+                # неопределённость оценки: σ(a_p) детектора получает
+                # аналитический этаж. hf_bias-шаги — ток DC-ветви на конце
+                # шага (данные B2910BL: смещение держит SMU); апертур нет —
+                # аналитического этажа σ нет (нуль).
+                if rule.qs:
+                    if is_proto_b:
+                        i_leak = step.tailB_A
+                        u_leak = step.tailUB_A
+                    else:
+                        i_leak = (step.kuhn.iMeas_A if step.kuhn is not None
+                                  else (step.apertures[0].i_avg_A if step.apertures else 0.0))
+                        u_leak = step.apertures[0].u_i_A if step.apertures else 0.0
                 else:
-                    i_leak = (step.kuhn.iMeas_A if step.kuhn is not None
-                              else (step.apertures[0].i_avg_A if step.apertures else 0.0))
-                    u_leak = step.apertures[0].u_i_A if step.apertures else 0.0
+                    i_leak = step.iBiasAfter_A or 0.0
+                    u_leak = 0.0
                 probe = detector.push(step.vMid_V, i_leak, u_leak)
                 branch_probes.append(probe)
                 step.protection = probe
@@ -4282,6 +4677,56 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
         rev.loopArea_J = abs(area)
 
     return runs
+
+
+def _execute_hf_zero(dut: DutModel, e712: E712Config, seed: int = 31,
+                     progress: Optional[Callable[[str], bool]] = None) -> List[RunResult]:
+    """Тип «ВЧ без смещения» (hf_zero, v1.6.0 — таблица типов): только Е7-12.
+
+    Смещения нет вовсе: НЕ от Е7-12 (никогда) и не от B2910BL (smu=False —
+    прибор не участвует, выход обесточен/отключён): DUT покоится при 0 В.
+    Одиночная точка Cp‖Gp на несущей 1 МГц с усреднением averages запуск ЗАП
+    (записи — ОБЩАЯ hf_records_for_plateau). Рампы, паспорта QS и защиты
+    нет по определению типа: движению нет — защищать и останавливать нечего.
+    Прогон — один шаг-точка с направлением «hold» (вне DIRECTION_TABLE:
+    точки без движения по рампе; подпись — direction_short)."""
+    validate_e712(e712)
+    rng = mulberry32(seed)
+    n_hf = max(1, int(e712.averages))
+    t_hold = 2.0 * e712.timeBoundS_s + n_hf * e712.cycleTime_s
+    # DUT покоится: равновесие при 0 В + выдержка той же длительности, что и
+    # плато ВЧ (ветви релаксируют и во время усреднения — как на плато шага).
+    state0 = settle_state(0.0, dut)
+    state_plateau = relax_state(state0, 0.0, t_hold, dut)
+    r_bias = e712.rBias_ohm
+    _, i_bias, vd = bias_endpoint(dut, state_plateau.x, 0.0, r_bias)
+    run = RunResult(
+        id=_new_run_id(), label="ВЧ без смещения (Е7-12, 1 МГц)", direction="hold",
+        cycle=1, protocol="hf", config=MeasurementConfig(),
+        dut=replace(dut, branches=[DutBranch(b.c_F, b.tau_s) for b in dut.branches]),
+        createdAt=datetime.now().astimezone().isoformat(timespec="seconds"))
+    records = hf_records_for_plateau(run.label, "hold", 0, dut, e712, rng,
+                                     vd, vd, 0.0, t_hold)
+    step = StepResult(
+        step=0, direction="hold", vBefore_V=vd, vAfter_V=vd, vMid_V=vd, dv_V=0.0,
+        preSettled=True, apertures=[], gaps_s=[], gapDuration_s=0.0,
+        qObs_C=0.0, uQ_C=0.0, qGapModel_C=0.0, qGapBound_C=0.0,
+        qCorrected_C=0.0, cSec_F=0.0, uC_F=0.0,
+        tailB_A=0.0, tailS_A_s=0.0, tailUB_A=0.0, tailUS_A_s=0.0, tailOk=True,
+        fit=None, wPort_J=0.0, dU_J=0.0, dissipated_J=0.0, energyResidual_J=0.0,
+        flags=["HF_ZERO_BIAS"], usableForPair=False,
+        vSourceBefore_V=0.0, vSourceAfter_V=0.0,
+        iBiasBefore_A=i_bias, iBiasAfter_A=i_bias, rBias_ohm=r_bias, hf=records)
+    run.steps.append(step)
+    c_mean = smean([r_.cP_F for r_ in records], step.flags, "cP")
+    g_mean = smean([r_.g_S for r_ in records], step.flags, "gP")
+    run.hfCurve.append(HfCurvePoint(
+        vdc_V=vd, cP_F=c_mean, g_S=g_mean, direction="hold",
+        insidePlateau=all(r_.insidePlateau for r_ in records), usable=True))
+    run.rBias_ohm = r_bias
+    if progress is not None:
+        progress("ВЧ без смещения: точка 0 В")
+    return [run]
 
 
 # ============================== Верификация (§6) ==============================
@@ -5899,8 +6344,12 @@ def e712_kop_log(cfg: E712Config, steps: List[Tuple[str, int, float, int]]) -> s
         "' Формат ответа: 11 байт ASCII «[±]N.NNNN E [±]NN[ед.]», значение в СИ (Ф, См).",
     ]
     for direction, step, v_next, n_trigger in steps:
-        ru = DIRECTION_TABLE[direction].short      # подпись — данные таблицы
-        lines.append(f"' шаг {step} ({ru} ход): плато V_S = {v_next} В")
+        # Подпись — данные таблицы DIRECTION_TABLE; направления вне таблицы
+        # («hold» — ВЧ-точка без смещения, hf_zero) — direction_short (v1.6.0):
+        # без хода по рампе нет и «хода» в подписи.
+        rule = DIRECTION_TABLE.get(direction)
+        ru = f"{rule.short} ход" if rule is not None else direction_short(direction)
+        lines.append(f"' шаг {step} ({ru}): плато V_S = {v_next} В")
         for _ in range(n_trigger):
             lines += [
                 "<GET>  ' ЗАП — запуск цикла измерения (счётчик тактов → 0)",
@@ -6131,6 +6580,58 @@ class E712Driver:
                 except Exception:  # noqa: BLE001
                     pass
                 self.rm = None
+
+
+def execute_hf_zero_hw(driver: E712Driver, e712: E712Config,
+                      progress: Optional[Callable[[str], bool]] = None) -> List[RunResult]:
+    """Тип «ВЧ без смещения» — АППАРАТНЫЙ путь (v1.6.0): реальный Е7-12.
+
+    Панель «Приборы и тип измерения» подключает Е7-12 (СОБСТВЕННЫЙ VISA-ресурс
+    UsbGpib V2 + КОП-адрес + режим CG уже установлены в connect); здесь —
+    одно усреднённое измерение Cp‖Gp через measure_averaged() (n = averages
+    запуск ЗАП, темп задаёт сам прибор). Структуры прогона — те же, что и в
+    симуляции (_execute_hf_zero), чтобы GUI и экспорт работали одинаково.
+    Вызывается из рабочего потока (pyvisa-сессия Е7-12 однопоточная)."""
+    if driver is None or not driver.connected:
+        raise InstrumentError("Е7-12 не подключён: нажмите «Подключить» на панели "
+                              "«Приборы и тип измерения» (собственный VISA-ресурс "
+                              "UsbGpib V2, НЕ ресурс SMU)")
+    validate_e712(e712)
+    n_hf = max(1, int(e712.averages))
+    t_hold = 2.0 * e712.timeBoundS_s + n_hf * e712.cycleTime_s
+    if progress is not None:
+        progress(f"Е7-12: ЗАП ×{n_hf} (усреднение)")
+    c_p, g_p = driver.measure_averaged()
+    run = RunResult(
+        id=_new_run_id(), label="ВЧ без смещения (Е7-12, 1 МГц, прибор)", direction="hold",
+        cycle=1, protocol="hf", config=MeasurementConfig(),
+        # Аппаратный путь: DUT — реальный, модель неприменима (kind="hw");
+        # числовые поля — физический ноль (< МЗР), НЕ nan: nan — отказ по
+        # имени, а не значение поля (v1.5.0).
+        dut=DutModel(kind="hw", label="(реальный DUT — модель неприменима)"),
+        createdAt=datetime.now().astimezone().isoformat(timespec="seconds"))
+    record = HfRecord(
+        run=run.label, direction="hold", step=0,
+        start_s=e712.timeBoundS_s, end_s=e712.timeBoundS_s + n_hf * e712.cycleTime_s,
+        plateauStart_s=0.0, plateauEnd_s=t_hold,
+        frequency_Hz=E712_FREQUENCY_HZ, g_S=g_p, b_S=2.0 * math.pi * E712_FREQUENCY_HZ * c_p,
+        vacRms_V=e712.vacRms_V, vdc_V=0.0, cP_F=c_p, insidePlateau=True, vdcDiff_V=0.0)
+    step = StepResult(
+        step=0, direction="hold", vBefore_V=0.0, vAfter_V=0.0, vMid_V=0.0, dv_V=0.0,
+        preSettled=True, apertures=[], gaps_s=[], gapDuration_s=0.0,
+        qObs_C=0.0, uQ_C=0.0, qGapModel_C=0.0, qGapBound_C=0.0,
+        qCorrected_C=0.0, cSec_F=0.0, uC_F=0.0,
+        tailB_A=0.0, tailS_A_s=0.0, tailUB_A=0.0, tailUS_A_s=0.0, tailOk=True,
+        fit=None, wPort_J=0.0, dU_J=0.0, dissipated_J=0.0, energyResidual_J=0.0,
+        flags=["HF_ZERO_BIAS", "HF_HW"], usableForPair=False,
+        vSourceBefore_V=0.0, vSourceAfter_V=0.0,
+        iBiasBefore_A=0.0, iBiasAfter_A=0.0, rBias_ohm=e712.rBias_ohm, hf=[record])
+    run.steps.append(step)
+    run.hfCurve.append(HfCurvePoint(
+        vdc_V=0.0, cP_F=c_p, g_S=g_p, direction="hold",
+        insidePlateau=True, usable=True))
+    run.rBias_ohm = e712.rBias_ohm
+    return [run]
 
 
 # ============================== Виджеты tkinter ==============================
@@ -7999,16 +8500,312 @@ class VerificationTab:
                 text=f"{mark}: ошибка {res.errorRelPct:+.3f} % (допуск ±{res.tolerancePct:g} %)",
                 foreground=COLOR_OK if res.pass_ else COLOR_FAIL)
 
+# ============================== Приборы и тип измерения (v1.6.0) =====================
+# Панель секции «Измерение (§7)»: конфигурации VISA ОБОИХ приборов — РЯДОМ
+# (слева B2910BL, справа Е7-12), тип измерения задаётся ЗДЕСЬ ЖЕ. Прежде
+# кнопка «Подключить» была одна (SMU), а конфигурация подключения Е7-12
+# (СОБСТВЕННЫЙ VISA-ресурс UsbGpib V2 + КОП-адрес) пряталась в паспорте
+# ВЧ-опции без кнопки вовсе — «находится в неожиданном месте».
+
+
+class InstrumentsPanel:
+    """Панель «Приборы и тип измерения» (v1.6.0) — 4 разновидности на двух
+    приборах, обе конфигурации VISA — РЯДОМ, подключение каждого прибора —
+    своей кнопкой.
+
+    Типы измерения — СТРОКИ ТАБЛИЦЫ MEASUREMENT_TYPE_TABLE (радиокнопки в
+    порядке таблицы): квазистатическая (B2910BL; Е7-12 ОБЕСТОЧЕН вручную),
+    квазистатическая с ВЧ (нойзшейпинг 1 МГц — оба прибора), ВЧ без
+    смещения (только Е7-12, 0 В), ВЧ со смещением (рампа B2910BL + Е7-12).
+
+    1 МГц — НЕОТКЛЮЧАЕМЫЙ АППАРАТНЫЙ ГЕНЕРАТОР Е7-12: программного
+    выключения несущей не существует; «отключить 1 МГц» = снять питание
+    Е7-12 (сетевым выключателем, руками). Панель это и показывает: тип
+    без Е7-12 помечает прибор «не участвует (обесточен вручную)», типы с
+    Е7-12 — «требуется (под питанием)».
+
+    Слева — B2910BL (SMU): режим симуляции/прибора, VISA-ресурс,
+    «Подключить»/«Отключить» (сессия state.visa). Справа — Е7-12 (RLC,
+    1 МГц): СОБСТВЕННЫЙ VISA-ресурс UsbGpib V2 (НЕ ресурс SMU), КОП-адрес
+    1..30, «Подключить»/«Отключить» (сессия state.e712_driver, отдельная
+    VISA-сессия) и «Тест ЗАП» — одно усреднённое измерение CG (проверка
+    связи: Cp‖Gp живым прибором)."""
+
+    def __init__(self, parent, app, on_type_change=None):
+        import tkinter as tk
+        from tkinter import ttk
+        self.app = app
+        self.state = app.state
+        self.on_type_change = on_type_change
+
+        # --- Тип измерения: 4 радиокнопки из ТАБЛИЦЫ (порядок = порядок строк) ---
+        type_card = ttk.LabelFrame(
+            parent, text="Тип измерения — 4 разновидности на двух приборах "
+                         "(задаётся здесь, рядом с конфигурациями VISA)", padding=8)
+        type_card.pack(fill="x")
+        row = ttk.Frame(type_card)
+        row.pack(fill="x")
+        self.type_var = tk.StringVar(value=self.state.mtype)
+        self.type_buttons: Dict[str, object] = {}
+        for key, rule in MEASUREMENT_TYPE_TABLE.items():
+            rb = ttk.Radiobutton(
+                row, text=f"{rule.label}  [{rule.short}]", value=key,
+                variable=self.type_var, command=self._type_selected)
+            rb.pack(side="left", padx=(0, 10))
+            self.type_buttons[key] = rb
+        self.type_note = ttk.Label(type_card, text="", foreground=COLOR_INFO,
+                                   wraplength=960, justify="left")
+        self.type_note.pack(anchor="w", pady=(2, 0))
+
+        # --- Конфигурации VISA обоих приборов — РЯДОМ ---
+        cards = ttk.Frame(parent)
+        cards.pack(fill="x", pady=(6, 0))
+        cards.columnconfigure(0, weight=1, uniform="instr")
+        cards.columnconfigure(1, weight=1, uniform="instr")
+
+        # Карта слева: B2910BL (SMU).
+        smu_card = ttk.LabelFrame(
+            cards, text="B2910BL — SMU (квазистатический источник-измеритель)",
+            padding=8)
+        smu_card.grid(row=0, column=0, sticky="new", padx=(0, 6))
+        self.mode_var = tk.StringVar(value="sim")
+        mode_row = ttk.Frame(smu_card)
+        mode_row.pack(fill="x")
+        ttk.Radiobutton(mode_row, text="Симуляция (офлайн-модель DUT)",
+                        value="sim", variable=self.mode_var,
+                        command=self._mode_changed).pack(side="left")
+        ttk.Radiobutton(mode_row, text="Прибор (PyVISA)",
+                        value="hw", variable=self.mode_var,
+                        command=self._mode_changed).pack(side="left", padx=(8, 0))
+        res_row = ttk.Frame(smu_card)
+        res_row.pack(fill="x", pady=(4, 0))
+        ttk.Label(res_row, text="VISA-ресурс:").pack(side="left")
+        self.res_var = tk.StringVar(value=self.state.smu_visa_resource)
+        ttk.Entry(res_row, textvariable=self.res_var, width=26).pack(side="left", padx=4)
+        ttk.Button(res_row, text="Подключить",
+                   command=self.smu_connect).pack(side="left", padx=2)
+        ttk.Button(res_row, text="Отключить",
+                   command=self.smu_disconnect).pack(side="left", padx=2)
+        self.idn_label = ttk.Label(smu_card, text="не подключён", foreground=COLOR_WARN)
+        self.idn_label.pack(anchor="w")
+        self.smu_need_label = ttk.Label(smu_card, text="", foreground=COLOR_INFO,
+                                        wraplength=430, justify="left")
+        self.smu_need_label.pack(anchor="w")
+
+        # Карта справа: Е7-12 (RLC, 1 МГц) — СОБСТВЕННЫЙ VISA-ресурс.
+        e712_card = ttk.LabelFrame(
+            cards, text="Е7-12 — RLC-метр (несущая 1 МГц, режим CG)", padding=8)
+        e712_card.grid(row=0, column=1, sticky="new", padx=(6, 0))
+        evisa_row = ttk.Frame(e712_card)
+        evisa_row.pack(fill="x")
+        ttk.Label(evisa_row, text="VISA-ресурс (собств., UsbGpib V2):").pack(side="left")
+        self.e712_res_var = tk.StringVar(value=self.state.e712.visaResource)
+        ttk.Entry(evisa_row, textvariable=self.e712_res_var, width=26).pack(
+            side="left", padx=4)
+        addr_row = ttk.Frame(e712_card)
+        addr_row.pack(fill="x", pady=(4, 0))
+        ttk.Label(addr_row, text="КОП-адрес (1..30):").pack(side="left")
+        self.e712_addr_var = tk.StringVar(value=str(self.state.e712.gpibAddr))
+        self.e712_addr_entry = ttk.Entry(addr_row, textvariable=self.e712_addr_var,
+                                         width=6, font=FONT_MONO)
+        self.e712_addr_entry.pack(side="left", padx=4)
+        ttk.Label(addr_row, text="пусто VISA = автопоиск (VID 03EB, PID 2065)",
+                  foreground=COLOR_INFO).pack(side="left", padx=(6, 0))
+        btn_row = ttk.Frame(e712_card)
+        btn_row.pack(fill="x", pady=(4, 0))
+        ttk.Button(btn_row, text="Подключить",
+                   command=self.e712_connect).pack(side="left", padx=2)
+        ttk.Button(btn_row, text="Отключить",
+                   command=self.e712_disconnect).pack(side="left", padx=2)
+        ttk.Button(btn_row, text="Тест ЗАП (одно измерение CG)",
+                   command=self.e712_test).pack(side="left", padx=2)
+        self.e712_status = ttk.Label(e712_card, text="не подключён", foreground=COLOR_WARN)
+        self.e712_status.pack(anchor="w")
+        self.e712_need_label = ttk.Label(e712_card, text="", foreground=COLOR_INFO,
+                                         wraplength=430, justify="left")
+        self.e712_need_label.pack(anchor="w")
+        ttk.Label(e712_card, text=(
+            "1 МГц — неотключаемый аппаратный генератор: программного "
+            "выключения НЕТ; «отключить 1 МГц» = снять питание Е7-12 "
+            "(сетевым выключателем, вручную). Смещение от Е7-12 не "
+            "используется никогда (байты 0x4_/0x5_/0x6_/0x7_ запрещены); "
+            "смещение подаёт B2910BL через штатный вход (20 кОм, DC-ветвь)."),
+            foreground=COLOR_TRUE, wraplength=430, justify="left").pack(anchor="w",
+                                                                        pady=(3, 0))
+        # Запись в паспорт (state) при изменении полей — панель ЕДИНСТВЕННЫЙ
+        # редактор адресации Е7-12 (VISA + КОП-адрес; collect читает из state).
+        self.e712_res_var.trace_add("write", lambda *_: self._store_e712_addr())
+        self.e712_addr_var.trace_add("write", lambda *_: self._store_e712_addr())
+        self.refresh_need_labels()
+
+    # ------------------------------ тип измерения ------------------------------
+
+    def current_rule(self) -> MeasurementTypeRule:
+        """Правило выбранного типа — из ТАБЛИЦЫ (ключ обязан быть в таблице)."""
+        return MEASUREMENT_TYPE_TABLE.get(self.type_var.get(),
+                                          MEASUREMENT_TYPE_TABLE["qs"])
+
+    def _type_selected(self) -> None:
+        self.state.mtype = self.current_rule().key
+        self.refresh_need_labels()
+        if self.on_type_change is not None:
+            self.on_type_change()
+
+    def refresh_need_labels(self) -> None:
+        """Индикаторы «требуется/не участвует» — по правилу строки таблицы."""
+        rule = self.current_rule()
+        self.type_note.configure(text=rule.note)
+        if rule.smu:
+            self.smu_need_label.configure(
+                text=f"Требуется для типа «{rule.label}»: QS-ток и/или развёртка "
+                     f"смещения (данные B2910BL).", foreground=COLOR_OK)
+        else:
+            self.smu_need_label.configure(
+                text="Не участвует в выбранном типе: смещение не подаётся, "
+                     "DUT покоится при 0 В (только Е7-12).", foreground=COLOR_INFO)
+        if rule.e712:
+            self.e712_need_label.configure(
+                text=f"Требуется для типа «{rule.label}»: прибор под питанием — "
+                     f"несущая 1 МГц есть всегда.", foreground=COLOR_OK)
+        else:
+            self.e712_need_label.configure(
+                text="Не участвует в выбранном типе: Е7-12 ОБЕСТОЧЬ вручную "
+                     "(выключить питание = выключить 1 МГц; иного пути нет).",
+                foreground=COLOR_INFO)
+
+    # ------------------------------ SMU (B2910BL) ------------------------------
+
+    def _mode_changed(self) -> None:
+        if self.mode_var.get() == "hw" and not self.state.visa.connected:
+            self.app.status("Режим прибора: нажмите «Подключить» (B2910BL) "
+                            "и проверьте *IDN?", "warn")
+        self.app.refresh_footer()
+
+    def smu_connect(self) -> None:
+        visa = self.state.visa
+        if visa.connected:
+            return
+        visa.resource = self.res_var.get().strip()
+        try:
+            idn = visa.connect()
+            self.state.smu_visa_resource = visa.resource
+            self.idn_label.configure(text=idn, foreground=COLOR_OK)
+            self.app.status(f"B2910BL подключён: {idn}", "ok")
+        except InstrumentError as e:
+            self.idn_label.configure(text="ошибка подключения", foreground=COLOR_FAIL)
+            self.app.status(str(e), "fail")
+
+    def smu_disconnect(self) -> None:
+        self.state.visa.close()
+        self.idn_label.configure(text="не подключён", foreground=COLOR_WARN)
+        self.app.status("B2910BL отключён", "info")
+
+    # ------------------------------ Е7-12 (RLC, 1 МГц) -------------------------
+
+    def _store_e712_addr(self) -> None:
+        """Адресация Е7-12 → state.e712 (панель — единственный редактор).
+        Некорректный КОП-адрес не пишется: его поймает validate_e712
+        (таблица валидации, область e712) при следующем запуске."""
+        res = (self.e712_res_var.get() or "").strip()
+        self.state.e712.visaResource = res
+        raw = self.e712_addr_var.get().strip()
+        try:
+            addr = int(raw)
+        except ValueError:
+            return
+        if 1 <= addr <= 30:
+            self.state.e712.gpibAddr = addr
+
+    def _collect_e712_for_connect(self) -> E712Config:
+        """Паспорт Е7-12 для подключения: state.e712 + адресация с панели.
+        Бросает ValueError при некорректном КОП-адресе (таблица валидации
+        доделает остальное при запуске опыта)."""
+        self._store_e712_addr()
+        cfg = replace(self.state.e712)
+        raw = self.e712_addr_var.get().strip()
+        try:
+            addr = int(raw)
+        except ValueError as e:
+            raise ValueError(f"КОП-адрес Е7-12 — целое 1..30, получено «{raw}»") from e
+        if not (1 <= addr <= 30):
+            raise ValueError(f"КОП-адрес Е7-12 вне 1..30: {addr}")
+        cfg.gpibAddr = addr
+        cfg.visaResource = (self.e712_res_var.get() or "").strip()
+        return cfg
+
+    def e712_connect(self) -> None:
+        driver = self.state.e712_driver
+        if driver is not None and driver.connected:
+            return
+        try:
+            cfg = self._collect_e712_for_connect()
+        except ValueError as e:
+            self.e712_status.configure(text=str(e), foreground=COLOR_FAIL)
+            self.app.status(str(e), "fail")
+            return
+        driver = E712Driver(cfg)
+        try:
+            self.app.status("Е7-12: открываю VISA-сессию (UsbGpib V2: !addr, "
+                            "!autoid off, СБУ, CG)…", "info")
+            resource = driver.connect()
+            self.state.e712_driver = driver
+            self.e712_status.configure(
+                text=f"подключён: {resource}", foreground=COLOR_OK)
+            self.app.status(f"Е7-12 подключён (собственная VISA-сессия): "
+                            f"{resource}; режим CG задан", "ok")
+        except InstrumentError as e:
+            driver.close()
+            self.e712_status.configure(text="ошибка подключения", foreground=COLOR_FAIL)
+            self.app.status(f"Е7-12: {e}", "fail")
+
+    def e712_disconnect(self) -> None:
+        driver = self.state.e712_driver
+        if driver is not None:
+            driver.close()
+        self.state.e712_driver = None
+        self.e712_status.configure(text="не подключён", foreground=COLOR_WARN)
+        self.app.status("Е7-12 отключён (VISA-сессия закрыта); 1 МГц прекращается "
+                        "только снятием питания прибора (вручную)", "info")
+
+    def e712_test(self) -> None:
+        """Тест ЗАП: одно усреднённое измерение CG живым прибором (Cp‖Gp).
+        Проверка связи «подключил — вижу показание», до всякого опыта."""
+        driver = self.state.e712_driver
+        if driver is None or not driver.connected:
+            self.e712_status.configure(
+                text="сначала «Подключить» (Е7-12)", foreground=COLOR_WARN)
+            self.app.status("Тест ЗАП: Е7-12 не подключён", "warn")
+            return
+        try:
+            self.app.status("Тест ЗАП: измерение CG (усреднение)…", "info")
+            c_p, g_p = driver.measure_averaged()
+            self.e712_status.configure(
+                text=f"ЗАП: Cp = {format_farads(c_p)}, Gp = {format_sci(g_p, 3)} См",
+                foreground=COLOR_OK)
+            self.app.status(f"Тест ЗАП (Е7-12, CG, 1 МГц): Cp = {format_farads(c_p)}, "
+                            f"Gp = {format_sci(g_p, 3)} См", "ok")
+        except InstrumentError as e:
+            self.e712_status.configure(text="ЗАП не удался", foreground=COLOR_FAIL)
+            self.app.status(f"Тест ЗАП: {e}", "fail")
+        except Exception as e:  # noqa: BLE001 — ошибка прибора не должна ронять GUI
+            self.e712_status.configure(text="ЗАП не удался", foreground=COLOR_FAIL)
+            self.app.status(f"Тест ЗАП: {type(e).__name__}: {e}", "fail")
+
+    def refresh(self) -> None:
+        self.refresh_need_labels()
+
+
 # ============================== ВЧ опция (Е7-12): секция вкладки «Измерение (§7)» ==============================
 
 
 class HfSection:
     """ВЧ опция (Е7-12, 1 МГц, CG) — секция вкладки «Измерение (§7)».
 
-    Совмещённый опыт QS+HF (METHOD.pdf) — ОДИН опыт на одном DUT, поэтому
-    ВЧ опция размещена на той же вкладке, что и измерение SMU: запуск —
-    общей кнопкой «Выполнить последовательность» вкладки «Измерение»;
-    здесь — паспорт Е7-12, совместные кривые, записи и экспорт.
+    Все типы с Е7-12 (v1.6.0: qs_hf / hf_zero / hf_bias — таблица типов
+    MEASUREMENT_TYPE_TABLE): запуск — общей кнопкой «Измерение»; здесь —
+    паспорт Е7-12 (БЕЗ адресации: VISA-ресурс и КОП-адрес — панель
+    «Приборы и тип измерения», рядом с конфигурацией B2910BL), совместные
+    кривые, записи и экспорт.
 
     Смещение от Е7-12 НИКОГДА не используется; смещение подаёт B2910BL через
     штатный вход Е7-12 (20 кОм в DC-ветви). Кривые C_sec и Cp показываются
@@ -8023,28 +8820,32 @@ class HfSection:
     # ------------------------------ сборка UI ------------------------------
 
     def build_settings(self, parent):
-        """Паспорт Е7-12 и диагностика (видимость управляется вкладкой «Измерение»)."""
+        """Паспорт Е7-12 (режим CG) и диагностика (видимость управляется
+        таблицей типов: секция видна для типов с e712=True)."""
         import tkinter as tk
         from tkinter import ttk
         self.settings_frame = ttk.Frame(parent)
 
         head = ttk.Label(self.settings_frame, text=(
-            "Совмещённый опыт QS+HF (METHOD.pdf): B2910BL задаёт ступенчатое смещение и "
-            "измерает QS-ток апертурами (протокол B); Е7-12 измерает комплексную проводимость "
-            "на несущей 1 МГц (только CG). СМЕЩЕНИЕ ОТ Е7-12 НИКОГДА НЕ ИСПОЛЬЗУЕТСЯ — "
-            "смещение подаёт B2910BL через штатный вход Е7-12 (20 кОм в DC-ветви, не в тракте "
-            "1 МГц). Коррекция электрической длины фикстуры — штатная в Е7-12 (§10)."),
+            "Типы с Е7-12 (таблица типов измерения): QS+HF — B2910BL задаёт "
+            "ступенчатое смещение и измерает QS-ток апертурами (протокол B), "
+            "Е7-12 — проводимость на несущей 1 МГц (нойзшейпинг); ВЧ без "
+            "смещения — одиночная точка при 0 В; ВЧ со смещением — рампу ведёт "
+            "B2910BL, Е7-12 измерает Cp‖Gp на каждом плато (QS-ток не измеряется). "
+            "СМЕЩЕНИЕ ОТ Е7-12 НИКОГДА НЕ ИСПОЛЬЗУЕТСЯ — смещение подаёт B2910BL "
+            "через штатный вход Е7-12 (20 кОм в DC-ветви, не в тракте 1 МГц). "
+            "Коррекция электрической длины фикстуры — штатная в Е7-12 (§10). "
+            "ПОДКЛЮЧЕНИЕ (СОБСТВЕННЫЙ VISA-ресурс UsbGpib V2 + КОП-адрес) — на "
+            "панели «Приборы и тип измерения», РЯДОМ с конфигурацией B2910BL."),
             foreground=COLOR_INFO, wraplength=940, justify="left")
         head.pack(anchor="w", pady=(0, 6))
 
-        # --- Паспорт Е7-12 ---
-        passp = ttk.LabelFrame(self.settings_frame, text="Паспорт Е7-12 (только адресация и CG; "
+        # --- Паспорт Е7-12: режим CG (адресация — на панели приборов) ---
+        passp = ttk.LabelFrame(self.settings_frame, text="Паспорт Е7-12 (режим CG; "
                                            "табл. 5/6 ТО 2.724.011)", padding=8)
         passp.pack(fill="x")
         pf = ttk.Frame(passp)
         pf.pack(fill="x")
-        self.f_addr = self._row(pf, 0, 0, "КОП-адрес (1..30)", "", width=6)
-        self.f_addr.set(1)
         ttk.Label(pf, text="Уровень сигнала").grid(row=0, column=2, sticky="w", padx=(12, 2))
         self.level_var = tk.StringVar(value="x0.1")
         ttk.Combobox(pf, textvariable=self.level_var, width=8, state="readonly",
@@ -8067,21 +8868,11 @@ class HfSection:
         self.f_uc.set(1e-4)
         self.f_ug = self._row(pf, 4, 0, "u(Gp) — шум (сим.)", "См")
         self.f_ug.set(1e-10)
-        for f in (self.f_addr, self.f_avg, self.f_cycle, self.f_tbound,
+        for f in (self.f_avg, self.f_cycle, self.f_tbound,
                   self.f_vac, self.f_rb, self.f_uc, self.f_ug):
             f.on_change = self._refresh_diagnostics
         for var in (self.level_var, self.range_var):
             var.trace_add("write", lambda *_: self._refresh_diagnostics())
-        # Собственный VISA-ресурс Е7-12 — отдельный адаптер UsbGpib V2,
-        # НЕ ресурс SMU B2910BL (два прибора = две независимые VISA-сессии).
-        vf = ttk.Frame(passp)
-        vf.pack(fill="x", pady=(6, 0))
-        ttk.Label(vf, text="VISA-ресурс Е7-12 (собств.)").pack(side="left")
-        self.e712_visa_var = tk.StringVar(value="")
-        ttk.Entry(vf, textvariable=self.e712_visa_var, width=34).pack(side="left", padx=4)
-        ttk.Label(vf, text="пусто = автопоиск UsbGpib V2 (VID 03EB, PID 2065); "
-                          "это НЕ ресурс SMU",
-                  foreground=COLOR_INFO).pack(side="left")
         self.diag_label = ttk.Label(passp, text="", justify="left", font=FONT_MONO,
                                     foreground=COLOR_TRUE)
         self.diag_label.pack(anchor="w", pady=(6, 0))
@@ -8156,8 +8947,10 @@ class HfSection:
         return f
 
     def collect_e712(self) -> E712Config:
-        """Собирает E712Config из полей (бросает ValueError при некорректном вводе)."""
-        addr = self.f_addr.get()
+        """Собирает E712Config: режим CG — из полей паспорта здесь, АДРЕСАЦИЯ
+        (СОБСТВЕННЫЙ VISA-ресурс + КОП-адрес) — из state, куда её пишет панель
+        «Приборы и тип измерения» (единственный редактор адресации, v1.6.0).
+        Бросает ValueError при некорректном вводе."""
         avg = self.f_avg.get()
         cycle = self.f_cycle.get()
         tbound = self.f_tbound.get()
@@ -8165,15 +8958,16 @@ class HfSection:
         rb = self.f_rb.get()
         uc = self.f_uc.get()
         ug = self.f_ug.get()
-        vals = [addr, avg, cycle, tbound, vac, rb, uc, ug]
+        vals = [avg, cycle, tbound, vac, rb, uc, ug]
         if any(v is None for v in vals):
             raise ValueError("Заполните все поля паспорта Е7-12 корректно")
         level = "x0.1" if self.level_var.get().startswith("x0.1") else "x1"
         rng = self.range_var.get()
         rng_val: object = rng if rng == "AUTO" else int(rng)
-        visa = (self.e712_visa_var.get() or "").strip()
         return E712Config(
-            gpibAddr=int(addr), visaResource=visa, level=level, range=rng_val,
+            gpibAddr=self.state.e712.gpibAddr,
+            visaResource=(self.state.e712.visaResource or "").strip(),
+            level=level, range=rng_val,
             averages=int(avg),
             cycleTime_s=float(cycle), timeBoundS_s=float(tbound), vacRms_V=float(vac),
             rBias_ohm=float(rb), uC_rel=float(uc), uGAbs_S=float(ug))
@@ -8200,7 +8994,8 @@ class HfSection:
 
     def show_runs(self, runs: List[RunResult]) -> None:
         """Обновляет селектор прогонов и совместные кривые после запуска
-        (вызывается вкладкой «Измерение» по завершении совмещённого опыта)."""
+        (вызывается вкладкой «Измерение» по завершении любого ВЧ-типа
+        из таблицы: qs_hf / hf_zero / hf_bias)."""
         hf_runs = [r for r in runs if r.hfCurve]
         if not hf_runs:
             self.run_selector.configure(values=[])
@@ -8234,7 +9029,7 @@ class HfSection:
             g_mean = sum(r.g_S for r in st.hf) / len(st.hf)
             all_inside = all(r.insidePlateau for r in st.hf)
             rows.append((
-                st.step, "прямой" if st.direction == "forward" else "обратный",
+                st.step, direction_short(st.direction),
                 f"{st.vSourceBefore_V if st.vSourceBefore_V is not None else st.vBefore_V:.4g}"
                 f"→{st.vSourceAfter_V if st.vSourceAfter_V is not None else st.vAfter_V:.4g}",
                 f"{st.vBefore_V:.5g}→{st.vAfter_V:.5g}",
@@ -8246,28 +9041,40 @@ class HfSection:
             flags = set(st.flags)
             tags.append("fail" if not all_inside or "HF_DC_MISMATCH" in flags
                         else ("warn" if flags - {"HF_NOT_ON_PLATEAU", "HF_DC_MISMATCH",
-                                                 "RC_INITIAL_GAP_SIGNIFICANT"} else "ok"))
+                                                 "RC_INITIAL_GAP_SIGNIFICANT",
+                                                 "HF_ONLY_STEP", "HF_ZERO_BIAS"} else "ok"))
         self.table.set_rows(rows, tags)
-        # Совместные кривые: C_sec (середины) + Cp (плато) + Gp.
-        # Цвета и подписи серий — ДАННЫЕ таблицы DIRECTION_TABLE (v1.5.0):
-        # подпись (short) и цвет ВЧ (colorHf) — у правила направления.
+        # Совместные кривые: C_sec (середины, только QS-типы) + Cp (плато) + Gp.
+        # Направления — те, что ЕСТЬ В ДАННЫХ (v1.6.0: «hold» точки hf_zero вне
+        # DIRECTION_TABLE — своя серия); цвета/подписи — ДАННЫЕ таблицы
+        # DIRECTION_TABLE (v1.5.0), незнакомое направление — direction_short.
+        dirs: List[str] = []
+        for p in list(run.cvCurve) + list(run.hfCurve):
+            if p.direction not in dirs:
+                dirs.append(p.direction)
         self.plot.clear()
-        for rule in DIRECTION_TABLE.values():
+        for d in dirs:
+            rule = DIRECTION_TABLE.get(d)
+            short = rule.short if rule else direction_short(d)
+            color = rule.colorHf if rule else COLOR_TRUE
             pts = [(p.vMid_V, p.cSec_F) for p in run.cvCurve
-                   if p.direction == rule.direction]
-            self.plot.add_series(f"C_sec ({rule.short})",
-                                 [p[0] for p in pts], [p[1] for p in pts],
-                                 color=rule.colorHf, style="line")
+                   if p.direction == d]
+            if pts:
+                self.plot.add_series(f"C_sec ({short})",
+                                     [p[0] for p in pts], [p[1] for p in pts],
+                                     color=color, style="line")
             hpts = [(p.vdc_V, p.cP_F) for p in run.hfCurve
-                    if p.direction == rule.direction]
-            self.plot.add_series(f"Cp 1 МГц ({rule.short})",
+                    if p.direction == d]
+            self.plot.add_series(f"Cp 1 МГц ({short})",
                                  [p[0] for p in hpts], [p[1] for p in hpts],
                                  color="#7C3AED", style="scatter")
         self.gplot.clear()
-        for rule in DIRECTION_TABLE.values():
+        for d in dirs:
+            rule = DIRECTION_TABLE.get(d)
+            short = rule.short if rule else direction_short(d)
             hpts = [(p.vdc_V, p.g_S) for p in run.hfCurve
-                    if p.direction == rule.direction]
-            self.gplot.add_series(f"Gp ({rule.short})",
+                    if p.direction == d]
+            self.gplot.add_series(f"Gp ({short})",
                                   [p[0] for p in hpts], [p[1] for p in hpts],
                                   color="#7C3AED", style="bar")
         self.plot.render()
@@ -8388,39 +9195,14 @@ class MeasurementTab:
                                            app.doc.install_wheel()))
         self.scroll_canvas = canvas
 
-        # --- Режим и подключение ---
-        mode = ttk.LabelFrame(inner, text="Режим измерения", padding=8)
-        mode.pack(fill="x")
-        self.mode_var = tk.StringVar(value="sim")
-        ttk.Radiobutton(mode, text="Симуляция (офлайн-модель DUT)",
-                        value="sim", variable=self.mode_var).pack(side="left", padx=6)
-        ttk.Radiobutton(mode, text="Прибор B2910BL (PyVISA, экспериментально)",
-                        value="hw", variable=self.mode_var,
-                        command=self._mode_changed).pack(side="left", padx=6)
-        self.hw_frame = ttk.Frame(mode)
-        self.hw_frame.pack(side="left", padx=12)
-        self.res_var = tk.StringVar(value="GPIB0::17::INSTR")
-        ttk.Label(self.hw_frame, text="VISA-ресурс:").pack(side="left")
-        ttk.Entry(self.hw_frame, textvariable=self.res_var, width=24).pack(side="left", padx=4)
-        ttk.Button(self.hw_frame, text="Подключить",
-                   command=self._connect).pack(side="left", padx=2)
-        ttk.Button(self.hw_frame, text="Отключить",
-                   command=self._disconnect).pack(side="left", padx=2)
-        self.idn_label = ttk.Label(self.hw_frame, text="не подключён", foreground=COLOR_WARN)
-        self.idn_label.pack(side="left", padx=6)
+        # --- Приборы и тип измерения (v1.6.0): конфигурации VISA ОБОИХ
+        #     приборов — РЯДОМ, тип задаётся ЗДЕСЬ (таблица типов) ---
+        self.instruments = InstrumentsPanel(inner, app, on_type_change=self._type_changed)
+        self.mode_var = self.instruments.mode_var       # режим SMU (сим/прибор)
+        self.res_var = self.instruments.res_var         # VISA-ресурс B2910BL
+        self.type_var = self.instruments.type_var       # тип измерения (таблица)
 
-        # --- ВЧ опция (Е7-12): совмещённый опыт QS+HF на этой же вкладке ---
-        hf_toggle = ttk.LabelFrame(
-            inner, text="ВЧ опция — Е7-12 (совмещённый опыт QS+HF, METHOD.pdf)", padding=8)
-        hf_toggle.pack(fill="x", pady=(6, 0))
-        self.hf_enabled_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            hf_toggle,
-            text=("Разрешить ВЧ C–V (Е7-12, 1 МГц, только CG) в этом же опыте — "
-                  "смещение подаёт B2910BL через штатный вход Е7-12 (20 кОм в DC-ветви); "
-                  "смещение от Е7-12 никогда не используется"),
-            variable=self.hf_enabled_var,
-            command=self._hf_toggled).pack(anchor="w")
+        # --- Паспорт Е7-12 (режим CG; видимость — по таблице типов) ---
         self.hf_section = HfSection(app)
         self.hf_settings_wrap = ttk.Frame(inner)
         self.hf_settings_wrap.pack(fill="x")
@@ -8494,51 +9276,31 @@ class MeasurementTab:
         self.hf_results_wrap = ttk.Frame(inner)
         self.hf_results_wrap.pack(fill="both", expand=True, pady=(6, 0))
         self.hf_section.build_results(self.hf_results_wrap)
+        self._type_changed()   # применить видимость по выбранному типу (таблица)
         self.refresh()
 
-    # ------------------------------ ВЧ опция (Е7-12) ------------------------------
+    # --------------------- тип измерения (таблица, v1.6.0) ---------------------
 
-    def _hf_toggled(self) -> None:
-        """Показ/скрытие секции ВЧ-опции и смена подписи кнопки запуска."""
-        if self.hf_enabled_var.get():
+    def _type_changed(self) -> None:
+        """Видимость секции ВЧ и подпись кнопки запуска — ПО ПРАВИЛУ строки
+        таблицы MEASUREMENT_TYPE_TABLE (замена чекбокса «ВЧ опция"): типы
+        с e712=True показывают паспорт и результаты Е7-12, тип qs (Е7-12
+        обесточен вручную) их прячет."""
+        rule = self.instruments.current_rule()
+        if rule.e712:
             self.hf_section.settings_frame.pack(fill="x")
             self.hf_section.results_frame.pack(fill="both", expand=True)
-            self.run_button.configure(text="▶ Выполнить QS + HF (совмещённый опыт)")
-            self.app.status("ВЧ опция включена: Е7-12 (CG, 1 МГц) — запуск общей кнопкой измерения",
-                            "info")
         else:
             self.hf_section.settings_frame.pack_forget()
             self.hf_section.results_frame.pack_forget()
-            self.run_button.configure(text="▶ Выполнить последовательность")
-
-    # ------------------------------ режим ------------------------------
-
-    def _mode_changed(self) -> None:
-        if self.mode_var.get() == "hw" and not self.state.visa.connected:
-            self.app.status("Режим прибора: нажмите «Подключить» и проверьте *IDN?", "warn")
-
-    def _connect(self) -> None:
-        visa = self.state.visa
-        if visa.connected:
-            return
-        visa.resource = self.res_var.get().strip()
-        try:
-            idn = visa.connect()
-            self.idn_label.configure(text=idn, foreground=COLOR_OK)
-            self.app.status(f"Подключено: {idn}", "ok")
-        except InstrumentError as e:
-            self.idn_label.configure(text="ошибка подключения", foreground=COLOR_FAIL)
-            self.app.status(str(e), "fail")
-
-    def _disconnect(self) -> None:
-        self.state.visa.close()
-        self.idn_label.configure(text="не подключён", foreground=COLOR_WARN)
-        self.app.status("Прибор отключён", "info")
+        self.refresh()
 
     # ------------------------------ запуск ------------------------------
 
     def refresh(self) -> None:
         cfg = self.state.config
+        rule = self.instruments.current_rule()
+        self.run_button.configure(text=rule.runButton)   # подпись — данные таблицы
         try:
             aperture = aperture_from_config(cfg)
             ap_text = format_seconds(aperture)
@@ -8566,7 +9328,19 @@ class MeasurementTab:
             prot_text = (f"\nЗащита Е7-12: ВКЛ · детектор {d.order}-й производной, окно "
                          f"{d.windowSteps} ш., k = {d.significance_k:g}, подтверждение "
                          f"{d.confirmWindows} → однократный разворот рампы")
+        # Тип измерения (v1.6.0) — первая строка сводки: приборы по правилу строки
+        instruments = " + ".join(
+            name for name, on in (("B2910BL", rule.smu), ("Е7-12", rule.e712)) if on)
+        type_line = (f"Тип: {rule.label} [{rule.short}] · приборы: {instruments} · "
+                     f"QS-ток: {'да' if rule.qs else 'НЕТ (по типу)'} · "
+                     f"ВЧ 1 МГц: {'да' if rule.hf else 'НЕТ (Е7-12 обесточен вручную)'}")
+        # Для hf_zero рампа/протокол не участвуют — не показывать сводку паспорта QS
+        if not rule.smu_bias:
+            self.summary_label.configure(text=type_line)
+            self.hf_section.refresh()
+            return
         self.summary_label.configure(text=(
+            type_line + "\n" +
             f"Протокол: {proto} ·  {cfg.vStart_V:g} → {cfg.vEnd_V:g} В\n"
             f"Направления: {' + '.join(cfg.directions)} · циклов: {cfg.cycles} · "
             f"апертур на шаг: {cfg.trigCount} · интервал {format_seconds(cfg.trigInterval_s)} · "
@@ -8582,30 +9356,48 @@ class MeasurementTab:
             return
         cfg = self.state.config
         mode = self.mode_var.get()
+        # ТИП ИЗМЕРЕНИЯ — строка таблицы MEASUREMENT_TYPE_TABLE (v1.6.0):
+        # движок, валидация запуска и подписи — читают правило строки,
+        # не ветвятся по типам сами.
+        rule = self.instruments.current_rule()
+        from tkinter import messagebox
 
-        # ВЧ опция (Е7-12): совмещённый опыт QS+HF — тем же запуском (METHOD.pdf)
         e712 = None
-        if self.hf_enabled_var.get():
-            if mode == "hw":
-                from tkinter import messagebox
-                messagebox.showerror(
-                    "QSCV+HF",
-                    "Совмещённый опыт QS+HF пока только в симуляции: режим прибора "
-                    "для Е7-12 не реализован (смещение подаёт B2910BL через штатный "
-                    "вход; у Е7-12 собственный VISA-ресурс — адаптер UsbGpib V2, "
-                    "задаётся в паспорте ВЧ-опции на этой вкладке)")
-                return
+        if rule.e712:
+            # Паспорт Е7-12 (адресация — с панели приборов, режим CG — здесь)
             try:
                 e712 = self.hf_section.collect_e712()
                 validate_e712(e712)
-                if cfg.protocol != "aperture_charge":
-                    raise ValueError("Совмещённый опыт QS+HF требует протокол B "
-                                     "(aperture_charge) — METHOD §3")
+            except (ValueError, TypeError) as e:
+                messagebox.showerror("Паспорт Е7-12", str(e))
+                return
+        if rule.qs or rule.smu_bias:
+            # Рампа/паспорт QS участвуют — валидация паспорта программы
+            try:
                 validate_config(cfg)
             except (ValueError, TypeError) as e:
-                from tkinter import messagebox
-                messagebox.showerror("QSCV+HF", str(e))
+                messagebox.showerror("Паспорт программы (§5)", str(e))
                 return
+        if rule.qs and rule.hf and cfg.protocol != "aperture_charge":
+            messagebox.showerror(
+                "QS + HF (нойзшейпинг 1 МГц)",
+                "Совмещённый опыт QS+HF требует протокол B (aperture_charge): "
+                "несколько апертурных средних на шаг (METHOD §3)")
+            return
+        if mode == "hw" and rule.smu and not self.state.visa.connected:
+            self.app.status("Сначала подключите B2910BL (панель «Приборы и тип "
+                            "измерения»)", "fail")
+            return
+        if mode == "hw" and not rule.hwReady:
+            # Таблица: аппаратный путь этого типа не реализован (hf-часть —
+            # только симуляция); подключение Е7-12 служит «Тесту ЗАП».
+            messagebox.showerror(
+                rule.label,
+                f"Аппаратный путь типа «{rule.label}» пока не реализован: ВЧ-часть "
+                "выполняется в симуляции (кнопка «Тест ЗАП» на панели приборов "
+                "работает с реальным Е7-12). Выберите режим «Симуляция».")
+            return
+        if rule.hf:
             self.state.e712 = e712
 
         self.stop_event.clear()
@@ -8614,14 +9406,13 @@ class MeasurementTab:
         self.stop_button.configure(state="normal")
         self.progress.configure(value=0)
         self.app.set_busy(True)
-        if mode == "hw" and not self.state.visa.connected:
-            self.app.status("Сначала подключите прибор (вкладка «Измерение»)", "fail")
-            self.run_button.configure(state="normal")
-            self.stop_button.configure(state="disabled")
-            return
 
-        total = (max(1, round(abs(cfg.vEnd_V - cfg.vStart_V) / cfg.vStep_V)) *
-                 len(cfg.directions) * cfg.cycles)
+        # Прогресс: шаги рампы для развёрточных типов; hf_zero — одна точка.
+        if rule.smu_bias:
+            total = (max(1, round(abs(cfg.vEnd_V - cfg.vStart_V) / cfg.vStep_V)) *
+                     len(cfg.directions) * cfg.cycles)
+        else:
+            total = 1
         self._total_steps = total
         self._progress_count = 0
 
@@ -8629,16 +9420,22 @@ class MeasurementTab:
             self.queue.put(("progress", msg))
             return not self.stop_event.is_set()
 
+        hf_hw_driver = self.state.e712_driver if (mode == "hw" and rule.hf) else None
+
         def worker() -> None:
             try:
-                if mode == "hw":
+                if mode == "hw" and rule.key == "hf_zero":
+                    # Единственный аппаратный ВЧ-путь (таблица: hwReady=True):
+                    # реальный Е7-12, одиночная точка CG при 0 В.
+                    runs = execute_hf_zero_hw(hf_hw_driver, e712, progress_cb)
+                elif mode == "hw":
                     runner = HardwareRunner(self.state.visa, cfg,
                                             self.state.instrument.wiring)
                     runs = runner.run(progress_cb)
                 else:
                     runs = execute_measurement(cfg, self.state.current_dut(),
                                                seed=31, progress=progress_cb,
-                                               e712=e712)
+                                               e712=e712, mtype=rule.key)
                 self.queue.put(("done", runs))
             except Exception as e:  # noqa: BLE001 — ошибка в поток попадает в UI
                 self.queue.put(("error", f"{type(e).__name__}: {e}"))
@@ -8646,11 +9443,8 @@ class MeasurementTab:
         self.worker = threading.Thread(target=worker, daemon=True)
         self.worker.start()
         self._poll()
-        if e712 is not None:
-            self.app.status("Совмещённый опыт QS+HF запущен (симуляция)", "info")
-        else:
-            self.app.status("Измерение запущено (" +
-                            ("прибор" if mode == "hw" else "симуляция") + ")", "info")
+        self.app.status(f"Тип «{rule.label}» запущен (" +
+                        ("прибор" if mode == "hw" else "симуляция") + ")", "info")
 
     def _stop(self) -> None:
         self.stop_event.set()
@@ -8715,11 +9509,12 @@ class MeasurementTab:
         self._show_step(0)
         self.app.results_tab.refresh()
         self.app.refresh_footer()
-        # ВЧ опция (Е7-12): обновить совместные кривые и записи
+        # ВЧ-типы (таблица, v1.6.0): обновить кривые и записи Е7-12
+        rule = self.instruments.current_rule()
         n_hf = sum(len(st.hf or []) for r in runs for st in r.steps)
         if n_hf:
             self.hf_section.show_runs(runs)
-            self.app.status(f"Совмещённый опыт QS+HF выполнен: {n} шагов, "
+            self.app.status(f"Тип «{rule.label}» выполнен: {n} шагов, "
                             f"прогонов {len(runs)}, HF-записей {n_hf}", "ok")
         else:
             self.app.status(f"Измерение завершено: {n} шагов, прогонов {len(runs)}", "ok")
@@ -8998,7 +9793,7 @@ class ResultsTab:
         rows = []
         tags = []
         for st in run.steps:
-            rows.append((st.step, "прямой" if st.direction == "forward" else "обратный",
+            rows.append((st.step, direction_short(st.direction),
                          "защ." if st.isGuard else "",
                          f"{st.vMid_V:.4g}", f"{st.dv_V:.4g}",
                          format_sci(st.cSec_F), format_sci(st.uC_F),
@@ -9096,7 +9891,7 @@ class ResultsTab:
         self.ap_plot.render()
 
         lines = [
-            f"шаг {st.step} ({'прямой' if st.direction == 'forward' else 'обратный'}): "
+            f"шаг {st.step} ({direction_short(st.direction)}): "
             f"{st.vBefore_V:g} → {st.vAfter_V:g} В",
             f"ΔQ_obs = {format_coulombs(st.qObs_C)} ± {format_coulombs(st.uQ_C)}",
             f"коррекция пропусков (модель) = {format_coulombs(st.qGapModel_C)} "
@@ -9107,6 +9902,9 @@ class ResultsTab:
             f"S = {format_eng(st.tailS_A_s, 'А/с')} ± {format_eng(st.tailUS_A_s, 'А/с')}",
             f"пригоден для пары: {'да' if st.usableForPair else 'НЕТ'}",
         ]
+        if "HF_ONLY_STEP" in st.flags or "HF_ZERO_BIAS" in st.flags:
+            lines.append("ВЧ-тип (таблица типов): QS-апертур нет — ΔQ/C_sec не "
+                         "определяются (только Cp‖Gp на 1 МГц)")
         if st.kuhn is not None:
             lines.append(f"Кун: |Ī/r| = {format_farads(st.kuhn.cKuhn_F)} "
                          f"(r = {st.kuhn.rampRate_Vps:.4g} В/с)")
@@ -9230,12 +10028,14 @@ class ScpiTab:
     def _generate(self) -> None:
         cfg = self.state.config
         proto = "aperture_charge" if self.proto_var.get().startswith("B") else "kuhn_staircase"
-        # ВЧ опция включена → период шага рампы учитывает выдержку плато ВЧ
-        # (Е7-12, METHOD §9) — паспорт Е7-12 передаётся в генератор (v1.4.0).
+        # Тип измерения с Е7-12 (таблица типов, v1.6.0) → период шага рампы
+        # учитывает выдержку плато ВЧ (Е7-12, METHOD §9) — паспорт Е7-12
+        # передаётся в генератор (v1.4.0; прежде — чекбокс «ВЧ опция»).
         e712 = None
-        if getattr(self.app, "measurement_tab", None) is not None:
+        mt = getattr(self.app, "measurement_tab", None)
+        if mt is not None:
             try:
-                if self.app.measurement_tab.hf_enabled_var.get():
+                if mt.instruments.current_rule().e712:
                     e712 = self.state.e712
             except Exception:  # noqa: BLE001
                 e712 = None
@@ -9896,9 +10696,16 @@ class AppState:
         self.verification: Optional[VerificationResult] = None
         self.analysis: Optional[AnalyzeResult] = None
         self.verification_request = VerificationRequest()
-        self.e712 = E712Config()  # паспорт Е7-12 (ВЧ C-V, совмещённый опыт QS+HF)
+        self.e712 = E712Config()  # паспорт Е7-12 (адресация — панель приборов)
         self.imported_csv_text = ""
         self.visa = VisaInstrument("GPIB0::17::INSTR")
+        # v1.6.0: панель «Приборы и тип измерения» — конфигурации VISA обоих
+        # приборов РЯДОМ; адресация Е7-12 и тип сохраняются в конфиге.
+        self.smu_visa_resource = "GPIB0::17::INSTR"
+        self.mtype = "qs"  # выбранный тип измерения (ключ MEASUREMENT_TYPE_TABLE)
+        # VISA-сессия Е7-12 (СОБСТВЕННЫЙ ресурс UsbGpib V2, отдельная от SMU);
+        # открывает/закрывает панель приборов, движок использует в hf_zero-hw.
+        self.e712_driver: Optional[E712Driver] = None
         self.config_path = config_path or (Path(__file__).parent / CONFIG_FILENAME)
 
     def current_dut(self) -> DutModel:
@@ -9912,6 +10719,9 @@ class AppState:
             "instrument": self.instrument.__dict__,
             "config": _config_to_dict(self.config),
             "dut_label": self.dut_label,
+            # v1.6.0: панель приборов — обе конфигурации VISA и тип измерения
+            "smu_visa_resource": self.smu_visa_resource,
+            "mtype": self.mtype,
             "e712": {
                 "gpibAddr": self.e712.gpibAddr, "level": self.e712.level,
                 "range": self.e712.range if self.e712.range == "AUTO" else int(self.e712.range),
@@ -9919,6 +10729,7 @@ class AppState:
                 "timeBoundS_s": self.e712.timeBoundS_s, "vacRms_V": self.e712.vacRms_V,
                 "rBias_ohm": self.e712.rBias_ohm,
                 "uC_rel": self.e712.uC_rel, "uGAbs_S": self.e712.uGAbs_S,
+                "visaResource": self.e712.visaResource,
             },
             "verification_request": {
                 "refType": self.verification_request.refType,
@@ -9971,6 +10782,14 @@ class AppState:
             self.config = cfg
             if data.get("dut_label") in DUT_PRESETS:
                 self.dut_label = data["dut_label"]
+            # v1.6.0: панель приборов — ресурс SMU и тип (неизвестный ключ типа
+            # отбрасывается — тип обязан быть строкой таблицы типов)
+            smu_res = data.get("smu_visa_resource")
+            if isinstance(smu_res, str) and smu_res.strip():
+                self.smu_visa_resource = smu_res.strip()
+            mtype = data.get("mtype")
+            if isinstance(mtype, str) and mtype in MEASUREMENT_TYPE_TABLE:
+                self.mtype = mtype
             e7 = data.get("e712", {})
             if e7:
                 self.e712.gpibAddr = int(e7.get("gpibAddr", 1))
@@ -9984,6 +10803,7 @@ class AppState:
                 self.e712.rBias_ohm = float(e7.get("rBias_ohm", 20000.0))
                 self.e712.uC_rel = float(e7.get("uC_rel", 1e-4))
                 self.e712.uGAbs_S = float(e7.get("uGAbs_S", 1e-10))
+                self.e712.visaResource = str(e7.get("visaResource", ""))
             vr = data.get("verification_request", {})
             if vr:
                 self.verification_request.refType = vr.get("refType", "rc")
@@ -10337,6 +11157,13 @@ class App:
         self.state.save()
         if self.state.visa.connected:
             self.state.visa.close()
+        # Е7-12 — СОБСТВЕННАЯ VISA-сессия (v1.6.0): закрывается отдельно от SMU.
+        if self.state.e712_driver is not None:
+            try:
+                self.state.e712_driver.close()
+            except Exception:  # noqa: BLE001 — закрытие не должно ронять выход
+                pass
+            self.state.e712_driver = None
         self.root.destroy()
 
     def after(self, ms: int, func) -> None:
@@ -10377,7 +11204,9 @@ def run_self_checks(deep: bool = False) -> int:
          lambda: validation_self_check(False)),
         ("таблица валидации, глубокая",
          lambda: validation_self_check(True)),
-        ("план ветвей с защитой (таблица направлений)",
+        ("таблица типов измерения (4 разновидности на двух приборах)",
+         measurement_type_self_check),
+        ("таблица направлений (план ветвей с защитой)",
          lambda: branch_plan_self_check(None)),
         ("план ветвей с защитой (план типового паспорта)",
          lambda: branch_plan_self_check(default_plan)),
@@ -10408,32 +11237,38 @@ def run_self_checks(deep: bool = False) -> int:
 
 def run_demo(output: Path, dut_label: str = "demo_qscv",
              cfg: Optional[MeasurementConfig] = None,
-             e712: Optional[E712Config] = None) -> int:
+             e712: Optional[E712Config] = None,
+             mtype: Optional[str] = None) -> int:
     """Полный офлайн-прогон: измерение → верификация → журнал/экспорт/SCPI.
 
-    При e712 != None — совмещённый опыт QS+HF (METHOD.pdf): HF-записи Е7-12
-    (CG, 1 МГц) на плато шагов, hf.csv (§11), acquisition с --derive-voltage,
-    joint_records.csv (§9) и КОП-журнал Е7-12.
+    Тип измерения — СТРОКА ТАБЛИЦЫ MEASUREMENT_TYPE_TABLE (v1.6.0):
+    mtype=None — вывод по наличию e712 (qs_hf/qs — прежние вызовы). Типы с
+    hf=True пишут hf.csv (§11), acquisition с --derive-voltage,
+    joint_records (§9) и КОП-журнал Е7-12; типы без QS не пишут QS-кривых
+    и SCPI-скрипта развёртки (SMU не участвует или не измеряет ток).
     Проверяет весь конвейер без GUI (для тестирования и пакетной обработки)."""
     output.mkdir(parents=True, exist_ok=True)
     state = AppState(output / "demo_config.json")
     if cfg is None:
         cfg = state.config
     dut = DUT_PRESETS.get(dut_label, DUT_PRESETS["demo_qscv"])
-    if e712 is not None:
+    rule = measurement_type_rule(mtype, e712 is not None)
+    if rule.hf:
         validate_e712(e712)
 
-    print(f"QSCV(B2910BL)HFCV(Е7-12) v{APP_VERSION} — офлайн-прогон (симуляция), DUT: {dut.label}"
-          + (" + ВЧ C-V (Е7-12, CG, 1 МГц)" if e712 is not None else ""))
-    print(f"Протокол: {cfg.protocol}, {cfg.vStart_V:g}…{cfg.vEnd_V:g} В, шаг {cfg.vStep_V:g} В, "
-          f"направления {'+'.join(cfg.directions)}, циклов {cfg.cycles}")
-    try:
-        aperture = aperture_from_config(cfg)
-        print(f"Апертура: {format_seconds(aperture)}, интервал: "
-              f"{format_seconds(cfg.trigInterval_s)}, окон на шаг: {cfg.trigCount}")
-    except ValueError as e:
-        print(f"ОШИБКА конфигурации: {e}")
-        return 1
+    print(f"QSCV(B2910BL)HFCV(Е7-12) v{APP_VERSION} — офлайн-прогон (симуляция)")
+    print(f"Тип измерения: {rule.label} [{rule.short}] — {rule.note}")
+    print(f"DUT: {dut.label}")
+    if rule.smu_bias:
+        print(f"Протокол: {cfg.protocol}, {cfg.vStart_V:g}…{cfg.vEnd_V:g} В, шаг {cfg.vStep_V:g} В, "
+              f"направления {'+'.join(cfg.directions)}, циклов {cfg.cycles}")
+        try:
+            aperture = aperture_from_config(cfg)
+            print(f"Апертура: {format_seconds(aperture)}, интервал: "
+                  f"{format_seconds(cfg.trigInterval_s)}, окон на шаг: {cfg.trigCount}")
+        except ValueError as e:
+            print(f"ОШИБКА конфигурации: {e}")
+            return 1
 
     # --- Верификация §6 (эталон RC по умолчанию) ---
     ver = execute_verification(state.verification_request)
@@ -10443,7 +11278,7 @@ def run_demo(output: Path, dut_label: str = "demo_qscv",
 
     # --- Измерение ---
     t0 = time.time()
-    runs = execute_measurement(cfg, dut, seed=31, e712=e712)
+    runs = execute_measurement(cfg, dut, seed=31, e712=e712, mtype=rule.key)
     dt = time.time() - t0
     n_steps = sum(len(r.steps) for r in runs)
     print(f"Измерение: {len(runs)} прогонов, {n_steps} шагов за {dt:.2f} с")
@@ -10471,11 +11306,14 @@ def run_demo(output: Path, dut_label: str = "demo_qscv",
             (output / f"e712_kop_{safe}.log").write_text(
                 e712_kop_log(e712, kop_steps), encoding="utf-8")
     (output / "steps.csv").write_text(steps_csv(runs), encoding="utf-8")
-    script, _cmds, _notes = generate_scpi(cfg, protocol=cfg.protocol,
-                                          direction="forward", include_reverse=True,
-                                          e712=e712)
-    (output / "qscv_b2910bl.scpi").write_text(script, encoding="utf-8")
-    (output / "qscvHF_b2910bl712.scpi").write_text(script, encoding="utf-8")
+    if rule.smu:
+        # SCPI-скрипт развёртки — только для типов с SMU (у hf_zero его роль
+        # отсутствует: рампы и смещения нет по определению типа)
+        script, _cmds, _notes = generate_scpi(cfg, protocol=cfg.protocol,
+                                              direction="forward", include_reverse=True,
+                                              e712=e712)
+        (output / "qscv_b2910bl.scpi").write_text(script, encoding="utf-8")
+        (output / "qscvHF_b2910bl712.scpi").write_text(script, encoding="utf-8")
 
     # --- Офлайн-анализ (кругозам: журнал → acquisition → шаги/пары) ---
     rows: List[AcquisitionRow] = []
@@ -10502,6 +11340,12 @@ def run_demo(output: Path, dut_label: str = "demo_qscv",
     # --- Сводка ---
     print("\nСводка по шагам (C_sec на серединах интервалов):")
     for run in runs:
+        if not run.cvCurve:
+            # ВЧ-типы без QS (таблица: hf_zero / hf_bias): QS-кривой нет,
+            # C_sec не определяется — только Cp‖Gp на 1 МГц
+            print(f"  {run.label}: {len(run.steps)} шагов — ВЧ-тип без QS: "
+                  "C_sec не строится (Cp‖Gp на 1 МГц, см. сводку ВЧ ниже)")
+            continue
         usable = sum(1 for s in run.steps if s.usableForPair)
         stopped = f" ⛔ {STOP_REASON_RU.get(run.stopReason or '', run.stopReason)}" if run.stopped else ""
         print(f"  {run.label}: {len(run.steps)} шагов, пригодно {usable}{stopped}")
@@ -10556,9 +11400,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         description="QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V + ВЧ C-V (Е7-12) "
                     "(GUI / офлайн-демо). Автономный скрипт: стандартная библиотека Python; "
                     "pyvisa — опционально для реального прибора. Интерфейс — ЕДИНЫЙ "
-                    "ДОКУМЕНТ ОПЫТА (не вкладки); ВЧ опция (Е7-12) — в секции «Измерение (§7)». "
-                    "Рампа с выносом и защита Е7-12 (детектор производной утечки → "
-                    "однократный разворот рампы).")
+                    "ДОКУМЕНТ ОПЫТА (не вкладки); тип измерения — 4 разновидности на двух "
+                    "приборах (таблица MEASUREMENT_TYPE_TABLE), конфигурации VISA обоих "
+                    "приборов — РЯДОМ на панели «Приборы и тип измерения» в секции "
+                    "«Измерение (§7)». Рампа с выносом и защита Е7-12 (детектор "
+                    "производной утечки → однократный разворот рампы).")
     parser.add_argument("--demo", metavar="DIR", nargs="?", const="qscv_demo",
                         help="офлайн-прогон без GUI: записать CSV/JSON/SCPI в DIR")
     parser.add_argument("--dut", default="demo_qscv",
@@ -10569,10 +11415,21 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="фемтофарадный пресет для --demo")
     parser.add_argument("--no-gui", action="store_true",
                         help="не запускать GUI (совместно с --demo)")
+    parser.add_argument("--mtype", default=None, metavar="KEY",
+                        choices=list(MEASUREMENT_TYPE_TABLE),
+                        help="тип измерения — строка ТАБЛИЦЫ типов (v1.6.0, 4 разновидности "
+                             "на двух приборах): qs — квазистатическая (только B2910BL; "
+                             "Е7-12 ОБЕСТОЧЕН вручную: 1 МГц — неотключаемый аппаратный "
+                             "генератор, «выключение 1 МГц» = снятие питания); qs_hf — "
+                             "квазистатическая с ВЧ, нойзшейпинг 1 МГц квазистатической "
+                             "методики (оба прибора, совмещённый опыт); hf_zero — ВЧ без "
+                             "смещения (только Е7-12, точка 0 В); hf_bias — ВЧ со смещением "
+                             "(рампа B2910BL, Е7-12 на каждом плато, без QS-тока); "
+                             "по умолчанию — вывод по --hf (qs_hf/qs)")
     parser.add_argument("--hf", action="store_true",
-                        help="совмещённый опыт QS+HF (Е7-12, CG, 1 МГц) для --demo: "
-                             "hf.csv (METHOD §11), acquisition с --derive-voltage, "
-                             "joint_records.csv (§9), КОП-журнал Е7-12")
+                        help="сокращение --mtype qs_hf (совмещённый опыт QS+HF, Е7-12, "
+                             "CG, 1 МГц) для --demo: hf.csv (METHOD §11), acquisition "
+                             "с --derive-voltage, joint_records.csv (§9), КОП-журнал Е7-12")
     parser.add_argument("--e712-addr", type=int, default=1, metavar="N",
                         help="КОП-адрес Е7-12 (1..30, по умолчанию 1)")
     parser.add_argument("--e712-visa", default="", metavar="RESOURCE",
@@ -10607,15 +11464,21 @@ def main(argv: Optional[List[str]] = None) -> int:
                     cfg = preset_cfg
                     dut = FF_DUT_OF_PRESET.get(key, dut)
                     break
+        # Тип измерения — строка таблицы (v1.6.0): явный --mtype; иначе
+        # --hf выбирает qs_hf (нойзшейпинг), иначе qs. Таблица сама проверит
+        # согласованность типа с наличием паспорта Е7-12 (measurement_type_rule).
+        mtype = args.mtype or ("qs_hf" if args.hf else "qs")
+        rule = MEASUREMENT_TYPE_TABLE[mtype]
         e712 = None
-        if args.hf:
+        if rule.hf:
             e712 = E712Config(
                 gpibAddr=args.e712_addr,
                 visaResource=(args.e712_visa or "").strip(),
                 level=args.e712_level,
                 range=("AUTO" if args.e712_range == "AUTO" else int(args.e712_range)),
                 averages=args.e712_avg, rBias_ohm=args.r_bias_ohm)
-        return run_demo(Path(args.demo), dut_label=dut, cfg=cfg, e712=e712)
+        return run_demo(Path(args.demo), dut_label=dut, cfg=cfg, e712=e712,
+                        mtype=mtype)
     if args.no_gui:
         parser.print_help()
         return 0
