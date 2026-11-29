@@ -22,7 +22,6 @@ import {
   FlaskConical,
   Gauge,
   Moon,
-  Radio,
   ScrollText,
   Sun,
   TerminalSquare,
@@ -39,7 +38,6 @@ import EquipmentPanel from "@/components/qscv/EquipmentPanel";
 import PassportForm from "@/components/qscv/PassportForm";
 import VerificationPanel from "@/components/qscv/VerificationPanel";
 import MeasurementPanel from "@/components/qscv/MeasurementPanel";
-import HfcvPanel from "@/components/qscv/HfcvPanel";
 import ResultsPanel from "@/components/qscv/ResultsPanel";
 import AnalysisPanel from "@/components/qscv/AnalysisPanel";
 import JournalPanel from "@/components/qscv/JournalPanel";
@@ -51,7 +49,6 @@ const TABS: { id: TabId; label: string; icon: React.ReactNode; hint: string }[] 
   { id: "passport", label: "Паспорт программы", icon: <ClipboardList className="h-4 w-4" />, hint: "§5: параметры до запуска" },
   { id: "verification", label: "Верификация", icon: <FlaskConical className="h-4 w-4" />, hint: "§6: проверка временного режима на C и RC" },
   { id: "measurement", label: "Измерение", icon: <Activity className="h-4 w-4" />, hint: "§7: пошаговый регламент, стоп-условия" },
-  { id: "hfcv", label: "ВЧ C–V (Е7-12)", icon: <Radio className="h-4 w-4" />, hint: "METHOD: совмещённые QS+HF, Е7-12 CG 1 МГц, смещение от B2910BL" },
   { id: "results", label: "Результаты", icon: <Gauge className="h-4 w-4" />, hint: "§8–12: заряд, C–V, хвост, энергия, неопределённость" },
   { id: "analysis", label: "Анализ данных", icon: <Cpu className="h-4 w-4" />, hint: "qscv_final: фиты, пропуски, fwd/rev" },
   { id: "journal", label: "Журнал CSV", icon: <ScrollText className="h-4 w-4" />, hint: "§13: строка на апертуру, экспорт/импорт" },
@@ -201,7 +198,6 @@ export default function Home() {
             {activeTab === "passport" && <PassportForm />}
             {activeTab === "verification" && <VerificationPanel />}
             {activeTab === "measurement" && <MeasurementPanel />}
-            {activeTab === "hfcv" && <HfcvPanel />}
             {activeTab === "results" && <ResultsPanel />}
             {activeTab === "analysis" && <AnalysisPanel />}
             {activeTab === "journal" && <JournalPanel />}
