@@ -163,10 +163,10 @@ export default function Home() {
               <a
                 href="/api/download/script"
                 className="inline-flex h-9 items-center gap-1.5 rounded-md border bg-card px-3 text-[12px] font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                title="Автономный однофайловый скрипт: tkinter-GUI + PyVISA (опционально), диапазон расширен до фемтофарад, совмещённый опыт QS+HF (Е7-12); стандартная библиотека Python"
+                title="Автономный однофайловый скрипт: tkinter-GUI + PyVISA (опционально), диапазон расширен до фемтофарад, совмещённый опыт QS+HF (Е7-12); единый документ опыта, рампа с выносом и защита Е7-12; стандартная библиотека Python"
               >
                 <Download className="h-4 w-4" />
-                <span className="whitespace-nowrap">qscv_b2910bl.py · фФ + ВЧ (Е7-12)</span>
+                <span className="whitespace-nowrap">qscvHF_b2910bl712.py · фФ + ВЧ (Е7-12)</span>
               </a>
               <div className="flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] text-muted-foreground">
                 <span

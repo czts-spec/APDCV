@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""QSCV B2910BL — квазистатическая C-V на Keysight B2910BL.
+"""QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V + ВЧ C-V (Е7-12, 1 МГц).
 
-Автономный однофайловый скрипт (только стандартная библиотека Python;
-pyvisa — опционально, только для реального прибора).
+Автономный однофайловый скрипт qscvHF_b2910bl712.py (только стандартная
+библиотека Python; pyvisa — опционально, только для реального прибора).
 
-Порт веб-приложения QSCV B2910BL (Next.js) с расширением диапазона
-ёмкостей до фемтофарад. Основания — документы docs/foundation/:
+Порт веб-приложения QSCV(B2910BL)HFCV(Е7-12) (Next.js, v1.4.0) с расширением
+диапазона ёмкостей до фемтофарад. Основания — документы docs/foundation/:
   * quasi_static_cv_B2910BL.md — методика и SCPI-последовательность;
   * QSCV_E7_12_B2910BL_FINAL.md — методика измерений (§ указаны в коде);
   * physical_observer.py / PHYSICAL_OBSERVER.md — пассивная модель
@@ -39,16 +39,44 @@ pyvisa — опционально, только для реального при
     :SOUR:VOLT:TRIG, :FETC:ARR:CURR?, *WAI и др.).
 
 Режимы:
-  python qscv_b2910bl.py              GUI (tkinter), по умолчанию симуляция;
-  python qscv_b2910bl.py --demo DIR   офлайн-прогон: журналы CSV, метаданные, SCPI;
-  python qscv_b2910bl.py --demo DIR --hf  ... + совмещённый опыт QS+HF (Е7-12, CG,
+  python qscvHF_b2910bl712.py              GUI (tkinter), по умолчанию симуляция;
+  python qscvHF_b2910bl712.py --demo DIR   офлайн-прогон: журналы CSV, метаданные, SCPI;
+  python qscvHF_b2910bl712.py --demo DIR --hf  ... + совмещённый опыт QS+HF (Е7-12, CG,
                                          1 МГц): hf.csv (§11), acquisition с
                                          --derive-voltage, КОП-журнал Е7-12;
-  python qscv_b2910bl.py --help       справка.
+  python qscvHF_b2910bl712.py --help       справка.
 
-  В GUI ВЧ опция (Е7-12) размещена на вкладке «Измерение (§7)» рядом с режимом
-  SMU: совмещённый опыт QS+HF (METHOD.pdf) — один опыт на одном DUT, запуск
-  общей кнопкой измерения.
+  ИНТЕРФЕЙС — ЕДИНЫЙ ДОКУМЕНТ ОПЫТА, НЕ ВКЛАДКИ (порт page.tsx v1.4.0):
+  полотно фиксированной ширины, вертикальная прокрутка, порядок опыта
+  (оборудование → паспорт → верификация → измерение (SMU + ВЧ на одном
+  листе) → результаты → анализ → журнал → SCPI → справка), якорное
+  оглавление слева. ВЧ опция (Е7-12) — в секции «Измерение (§7)» рядом с
+  режимом SMU: совмещённый опыт QS+HF (METHOD.pdf) — один опыт на одном
+  DUT, запуск общей кнопкой измерения. Графики интерактивные: перекрестие-
+  отсчёт, зум колесом с привязкой к курсору, панорама, сброс двойным
+  щелчком, лин/лог оси (порт InteractiveChart.tsx).
+
+  РАМПА С ВЫНОСОМ (v1.4.0, защита E7-12): физически исполняемая рампа шире
+  отчётного участка [V_нач, V_кон] на guardSteps шагов с каждой стороны:
+  скользящее среднее и оценка скорости на границах полны, а не усечены.
+  Защитные шаги измеряются, в журнал идут с признаком isGuard, в отчёт не
+  входят. Режим задания шага — явный: «скорость — вход» (ΔV = скорость ×
+  период шага, производная) или «шаг и скорость — входы» (проверка
+  достижимости скорости). Вынос упирается в предел системы ±200 В
+  (METHOD §12) — ограничивается (RAMP_GUARD_CLIPPED).
+
+  ЗАЩИТА Е7-12 (ПРОБОЙ DUT) — ПРОГРАММНАЯ, ТОЛЬКО ПО ДАННЫМ SMU (v1.4.0):
+  единственный датчик DC-утечки — B2910BL (Е7-12 утечку не видит в
+  принципе; аппаратная защита в ВЧ-тракте искажает измерение). Детектор
+  НЕлинейности: 2-я/3-я производная I(V) (кривизна), причинное окно 3–4
+  шагов, МНК-полином; срабатывание a_p > k·σ(a_p), σ = остатки МНК +
+  аналитический этаж от u(L_k) (без этажа при малом dof шум даёт ложные
+  срабатывания); подтверждение confirmWindows окнами подряд. Срабатывание
+  → ОДНОКРАТНЫЙ РАЗВОРОТ РАМПЫ, не блокировка (блокировка либо сорвёт опыт,
+  либо оставит DUT под смещением — SMU держит последнюю точку). Вердикт
+  «DUT повреждён» — когда окно ушло ЗА область пробоя (windowPastOnset),
+  а производная не успокаивается: ускоренный возврат уровнями без
+  измерений.
 
 Что скрипт НЕ делает (не выдумано):
   * не содержит неподтверждённых SCPI-команд — только сверенные с
@@ -84,8 +112,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-APP_VERSION = "1.3.0"
-APP_TITLE = "QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V (фемтофарады) + ВЧ C-V (Е7-12)"
+APP_VERSION = "1.4.0"
+APP_TITLE = ("QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V (фемтофарады) "
+             "+ ВЧ C-V (Е7-12) · единый документ опыта")
 
 # ============================== PRNG (порт smu.ts) ==============================
 
@@ -234,11 +263,19 @@ class DutModel:
     cMin_F: float = 0.0
     vfb_V: float = 0.0
     width_V: float = 0.0
+    # МЯГКИЙ ПРОБОЙ (только ДЕМО-модель защиты Е7-12): экспоненциальное
+    # начало утечки i_bd(V) = bdG_S·exp((V − bdStart_V)/bdWidth_V) — нелинейный
+    # рост, который должен ловить детектор защиты (2-я/3-я производная I(V)).
+    # bdStart_V = 0 — пробоя нет (все штатные пресеты).
+    bdStart_V: float = 0.0
+    bdG_S: float = 0.0
+    bdWidth_V: float = 0.25
 
 
 def _dut(**kw) -> DutModel:
     base = dict(kind="linear", label="", c0_F=0.0, g_S=0.0, branches=[],
-                cOx_F=0.0, cMin_F=0.0, vfb_V=0.0, width_V=0.0)
+                cOx_F=0.0, cMin_F=0.0, vfb_V=0.0, width_V=0.0,
+                bdStart_V=0.0, bdG_S=0.0, bdWidth_V=0.25)
     base["branches"] = [DutBranch(**b) for b in base["branches"]]
     branches = [DutBranch(**b) for b in kw.pop("branches", [])]
     base.update(kw)
@@ -265,6 +302,17 @@ DUT_PRESETS: Dict[str, DutModel] = {
         g_S=1e-11,
         branches=[dict(c_F=1.5e-10, tau_s=0.02)],
         cOx_F=1e-9, cMin_F=2e-10, vfb_V=0.05, width_V=0.03,
+    ),
+    # ----- Мягкий пробой: ДЕМО защиты Е7-12 (v1.4.0) -----
+    "breakdown_demo": _dut(
+        kind="linear",
+        label=("Демо пробоя (защита Е7-12): 0.5 нФ + утечка 10 пС + мягкий пробой от 5 В"),
+        c0_F=5e-10,
+        g_S=1e-11,
+        branches=[dict(c_F=1e-9, tau_s=0.003)],
+        # Мягкий пробой от 5 В: нелинейный рост утечки — детектор защиты обязан
+        # поймать его по производной (2-й/3-й) и развернуть рампу ДО пробоя.
+        bdStart_V=5, bdG_S=5e-9, bdWidth_V=0.25,
     ),
     # ----- Расширение диапазона: фемтофарады -----
     "mos_ff_demo": _dut(
@@ -307,6 +355,60 @@ DUT_PRESETS: Dict[str, DutModel] = {
 }
 
 
+# ------------------------------ Рампа и защита Е7-12 (v1.4.0) ------------------------------
+
+
+@dataclass
+class RampConfig:
+    """Рампа задаётся тремя числами: V_нач, V_кон, скорость — НО способ задания
+    шага выбирается ЯВНО в конкретном измерении (два режима):
+      - "rate": вход = скорость (В/с); ΔV = скорость × период шага (период задаётся
+        измерительным расписанием) — производная величина, отображается в паспорте;
+      - "step": вход = ΔV (vStep_V) и скорость; требуемый период = ΔV/скорость;
+        если расписание шага длиннее — фактическая скорость ниже заданной
+        (флаг RAMP_RATE_UNACHIEVABLE).
+
+    ВЫНОС РАМПЫ: физически исполняемая рампа начинается на guardSteps шагов
+    РАНЬШЕ V_нач и заканчивается на guardSteps шагов ПОЗЖЕ V_кон. Отчётный
+    участок — только [V_нач, V_кон]: без выноса скользящее среднее и оценка
+    скорости в граничных точках усечены — измерение у границ искажено.
+    Защитные шаги исполняются и измеряются, в журнал идут с признаком
+    isGuard, в отчёт не входят. Вынос, упирающийся в предел системы ±200 В
+    (METHOD §12), ограничивается (RAMP_GUARD_CLIPPED).
+    """
+    mode: str = "rate"           # "rate" | "step"
+    rate_V_per_s: float = 0.05   # скорость рампы, В/с (> 0)
+    guardSteps: int = 4          # вынос за [V_нач, V_кон] в шагах (3–4 = полуширина окна СС)
+
+
+@dataclass
+class DetectorConfig:
+    """Детектор пробоя по производной тока утечки (данные B2910BL — единственный
+    датчик DC-утечки; Е7-12 утечку не видит в принципе).
+
+    Пробой — нелинейный процесс: детектор строится на 2-й или 3-й производной
+    I(V) (кривизна), а не на 1-й. Шумодавка — не абсолютный порог, а
+    ЗНАЧИМОСТЬ: МНК-полином по причинному окну (последние windowSteps шагов,
+    только прошедшие измерения); коэффициент a_p сравнивается со своей
+    стандартной ошибкой σ(a_p) из остатков МНК: срабатывание =
+    a_p > k·σ(a_p) с верным знаком (суперлинейный рост). Для линейной
+    утечки a₂ ≈ 0 — не срабатывает. Подтверждение: confirmWindows окон подряд.
+
+    СРАБОТОВАНИЕ → РАЗВОРОТ РАМПЫ (однократный), НЕ блокировка.
+    """
+    order: int = 2                # 2 | 3 — порядок производной I(V)
+    windowSteps: int = 4         # причинное окно МНК (3–4 измерения, ≥ order+2)
+    significance_k: float = 4.0  # порог значимости a_p > k·σ(a_p)
+    confirmWindows: int = 3      # подтверждение: окон подряд (1..4)
+
+
+@dataclass
+class ProtectionConfig:
+    """Защита Е7-12 включена (умолчание: включена)."""
+    enabled: bool = True
+    detector: DetectorConfig = field(default_factory=DetectorConfig)
+
+
 # ------------------------------ Паспорт программы (§5) ------------------------------
 
 @dataclass
@@ -321,7 +423,12 @@ class MeasurementConfig:
     directions: List[str] = field(default_factory=lambda: ["forward", "reverse"])
     cycles: int = 1
 
-    # Ток (§5)
+    # --- Рампа: явный выбор режима задания, скорость, вынос защитных шагов (v1.4.0)
+    ramp: RampConfig = field(default_factory=RampConfig)
+    # --- Защита Е7-12: разворот рампы по производной утечки (данные B2910BL)
+    protection: ProtectionConfig = field(default_factory=ProtectionConfig)
+
+    # --- Ток (§5)
     iCompliance_A: float = 1e-6
     iRangeMode: str = "auto"  # auto | fixed
     iRange_A: float = 10e-9
@@ -465,6 +572,12 @@ class StepResult:
     usableForPair: bool
     kuhn: Optional[KuhnInfo] = None
     truth: Optional[TruthInfo] = None
+    # Защитный шаг рампы (v1.4.0): середина вне отчётного участка [V_нач, V_кон]
+    isGuard: bool = False
+    # Телеметрия детектора защиты на этом шаге (None = окно ещё неполно / защита выключена)
+    protection: Optional["BreakthroughProbe"] = None
+    # Быстрый возврат защиты (DUT повреждён): апертуры не измерялись
+    fastReturn: bool = False
     # Совмещённый опыт QS+HF (METHOD §11 --derive-voltage):
     # vBefore/vAfter — реальные установившиеся напряжения DUT (V_S − R·I_bias)
     vSourceBefore_V: Optional[float] = None
@@ -483,6 +596,60 @@ class CvPoint:
     cSecTrue_F: Optional[float]
     direction: str
     usable: bool
+    isGuard: bool = False  # защитный шаг рампы — вне отчётного участка
+
+
+# ------------------------------ Телеметрия защиты (v1.4.0) ------------------------------
+
+
+@dataclass
+class BreakthroughProbe:
+    """Телеметрия детектора пробоя на одном шаге (причинное окно)."""
+    v_V: float                 # напряжение конца шага (V_after)
+    iLeak_A: float             # установившаяся утечка L_k (оценка хвоста апертур)
+    aP: Optional[float]        # коэффициент a_p при V^p (2-я/3-я производная / p!)
+    sigmaP: Optional[float]    # σ(a_p) из остатков МНК + аналитический этаж
+    tStat: Optional[float]     # a_p/σ(a_p) — значимость
+    tripped: bool              # окно сработало: a_p > k·σ(a_p) и верный знак
+    confirmCount: int          # сколько окон подряд сработало к этому шагу
+    windowPoints: int          # фактически использовано точек окна
+
+
+@dataclass
+class ProtectionSummary:
+    """Сводка защиты прогона."""
+    enabled: bool
+    triggered: bool                          # разворот рампы выполнен
+    triggerStep: Optional[int]               # шаг разворота (последний исполненный шаг прямой ветви)
+    triggerV_V: Optional[float]              # напряжение разворота (V_after шага разворота)
+    damaged: bool                            # вердикт «DUT повреждён»
+    damagedStep: Optional[int]
+    probeLog: List[BreakthroughProbe] = field(default_factory=list)
+
+
+@dataclass
+class RampInfo:
+    """Сводка рампы прогона (режим, скорость, вынос)."""
+    mode: str
+    requestedRate_V_per_s: float
+    achievedRate_V_per_s: float
+    vStepUsed_V: float
+    stepPeriod_s: float
+    guardSteps: int
+    vPhysicalLow_V: float
+    vPhysicalHigh_V: float
+    clippedLow: bool
+    clippedHigh: bool
+    rateAchieved: bool
+    reportedLow_V: float
+    reportedHigh_V: float
+
+
+@dataclass
+class ReversalMark:
+    """Метка на ОБРАТНОЙ ветви: начало после разворота защиты."""
+    step: int
+    v_V: float
 
 
 # ------------------------------ Е7-12: ВЧ C-V (METHOD.pdf) ------------------------------
@@ -550,6 +717,7 @@ class HfCurvePoint:
     direction: str
     insidePlateau: bool
     usable: bool
+    isGuard: bool = False
 
 
 @dataclass
@@ -581,6 +749,10 @@ class RunResult:
     cvCurve: List[CvPoint] = field(default_factory=list)
     hfCurve: List["HfCurvePoint"] = field(default_factory=list)  # ВЧ C-V (Е7-12)
     rBias_ohm: Optional[float] = None  # 20 кОм DC-ветви штатного входа Е7-12
+    # Рампа (режим задания, скорость, вынос) и защита (детектор, разворот, вердикт) — v1.4.0
+    rampInfo: Optional[RampInfo] = None
+    protection: Optional[ProtectionSummary] = None
+    reversal: Optional[ReversalMark] = None  # метка: ветвь начата защитой (разворот)
     wPortTotal_J: float = 0.0
     dUTotal_J: float = 0.0
     dissipatedTotal_J: float = 0.0
@@ -719,6 +891,8 @@ STOP_REASONS = [
     "INSTABILITY",
     "TIMING_LOSS",
     "TAIL_NOT_SETTLED",
+    "PROTECTION_REVERSAL",       # защита: разворот рампы (не сбой — событие защиты)
+    "PROTECTION_DUT_DAMAGED",    # защита: DUT повреждён (ускоренный возврат)
 ]
 
 STOP_REASON_RU: Dict[str, str] = {
@@ -728,6 +902,8 @@ STOP_REASON_RU: Dict[str, str] = {
     "INSTABILITY": "Неустойчивость (знакочередующиеся остатки)",
     "TIMING_LOSS": "Потеря временной привязки (заряд в начальном пропуске)",
     "TAIL_NOT_SETTLED": "Хвост не прошёл допуск (stopOnTailFail)",
+    "PROTECTION_REVERSAL": "Защита Е7-12: разворот рампы по производной утечки (не сбой)",
+    "PROTECTION_DUT_DAMAGED": "Защита Е7-12: DUT повреждён — ускоренный возврат",
     "USER_STOP": "Остановлено пользователем",
 }
 
@@ -749,6 +925,18 @@ FLAG_DESCRIPTIONS: Dict[str, str] = {
     "BLANK_UNAVAILABLE": "режим blank: отдельный фоновый проход не реализован в этом прогоне",
     "BACKGROUND_UNAVAILABLE": "протокол A: вычитание фона недоступно (одиночное окно)",
     "TAIL_FIT_SINGULAR": "взвешенная подгонка хвоста вырождена (окна с нулевым разбросом)",
+    # ----- v1.4.0: рампа с выносом и защита Е7-12 -----
+    "RAMP_GUARD": ("защитный шаг рампы: вне отчётного участка [V_нач, V_кон]; измеряется "
+                   "для полноты окна скользящего среднего"),
+    "RAMP_GUARD_CLIPPED": ("вынос рампы ограничен пределом системы (±200 В, METHOD §12) — "
+                           "окно СС на границе усечено"),
+    "RAMP_RATE_UNACHIEVABLE": ("расписание шага длиннее ΔV/скорость — фактическая скорость "
+                               "рампы ниже заданной"),
+    "PROTECTION_WINDOW_TRIPPED": "защита: окно детектора сработало (a_p > k·σ(a_p), верный знак)",
+    "PROTECTION_REVERSED": "защита: однократный разворот рампы — измерение продолжается обратной ветвью",
+    "PROTECTION_DUT_DAMAGED": ("защита: производная утечки не успокаивается на обратном ходу — "
+                               "DUT повреждён, ускоренный возврат к V_нач"),
+    "PROTECTION_FAST_RETURN": "ускоренный возврат защиты: апертуры и ВЧ не измерялись (DUT повреждён)",
 }
 
 WIRING_ROWS = [
@@ -774,6 +962,328 @@ SAFETY_TEXT = (
     "напряжение источника — 0 В; после завершения — безопасный разряд DUT по выбранному "
     "протоколу (§7.3). Максимальное напряжение B2910BL: ±210 В (User's Guide, табл. 2-1)."
 )
+
+# ============================== Рампа с выносом и защита Е7-12 (порт protection.ts) ==============================
+#
+# РАМПА. Задаётся тремя числами: V_нач, V_кон, скорость — способ задания шага
+# выбирается ЯВНО в конкретном измерении (RampConfig.mode):
+#  - "rate": скорость — вход; ΔV = скорость × период шага (период задаётся
+#    измерительным расписанием) — производная величина;
+#  - "step": ΔV и скорость — входы; требуемый период = ΔV/скорость; расписание
+#    длиннее → фактическая скорость ниже заданной (RAMP_RATE_UNACHIEVABLE).
+#
+# Физически исполняемая рампа ШИРЕ отчётного участка [V_нач, V_кон] на
+# guardSteps шагов с каждой стороны: тогда скользящее среднее (центрированное
+# окно) и оценка скорости в граничных точках ПОЛНЫ, а не усечены. Защитные шаги
+# исполняются и измеряются, в журнал идут с признаком isGuard.
+#
+# ЗАЩИТА. Пробой DUT — нелинейный процесс: детектор строится на 2-й или 3-й
+# производной I(V) (кривизна), НЕ на 1-й. Единственный датчик DC-утечки —
+# B2910BL (Е7-12 утечку не видит в принципе). Окно ПРИЧИННОЕ. Срабатывание —
+# не абсолютный порог, а ЗНАЧИМОСТЬ: a_p > k·σ(a_p). СРАБОТОВАНИЕ →
+# ОДНОКРАТНЫЙ РАЗВОРОТ РАМПЫ, не блокировка.
+
+SYSTEM_V_LIMIT_V = 200.0  # предел системы по напряжению, В (METHOD §12)
+
+
+@dataclass
+class RampPlan:
+    """План физически исполняемой рампы (с выносом и после ограничения ±200 В)."""
+    mode: str
+    vStepUsed_V: float       # ΔV (в режиме "rate" — производный)
+    stepPeriod_s: float      # период шага (с учётом выдержки режима "step")
+    extraDwell_s: float     # выдержка плато сверх расписания (режим "step")
+    guardSteps: int          # вынос в шагах с каждой стороны
+    reportedLow_V: float    # отчётный участок [low, high] = [V_нач, V_кон]
+    reportedHigh_V: float
+    physicalLow_V: float     # физические границы рампы (с выносом, после ограничения)
+    physicalHigh_V: float
+    clippedLow: bool
+    clippedHigh: bool
+    requestedRate_V_per_s: float
+    achievedRate_V_per_s: float
+    rateAchieved: bool
+
+
+def build_ramp_plan(cfg: MeasurementConfig, schedule_period_s: float) -> RampPlan:
+    """План рампы по паспорту программы и периоду шага из измерительного
+    расписания. Бросает ValueError с русским сообщением."""
+    if not (schedule_period_s > 0):
+        raise ValueError("Период шага из расписания должен быть > 0 с")
+    ramp = cfg.ramp
+    if ramp is None:
+        raise ValueError("Некорректная конфигурация рампы")
+    rate = ramp.rate_V_per_s
+    if not (rate > 0):
+        raise ValueError("Скорость рампы должна быть > 0 В/с")
+    g = int(round(ramp.guardSteps))
+    if g != ramp.guardSteps or g < 0 or g > 10:
+        raise ValueError("Вынос рампы guardSteps — целое 0..10 шагов (типично 3–4)")
+    rate_achieved = True
+    if ramp.mode == "rate":
+        # Скорость — вход; ΔV = скорость × период шага (расписание задаёт период).
+        step_period = schedule_period_s
+        v_step = rate * step_period
+        if not (v_step > 0):
+            raise ValueError("Скорость × период шага даёт неположительный ΔV — увеличьте скорость")
+    else:
+        # ΔV и скорость — входы; требуемый период = ΔV/скорость.
+        v_step = cfg.vStep_V
+        if not (v_step > 0):
+            raise ValueError("Режим «шаг и скорость»: vStep_V должен быть > 0")
+        desired_period = v_step / rate
+        step_period = max(schedule_period_s, desired_period)
+        rate_achieved = desired_period >= schedule_period_s * (1 - 1e-12)
+    # Выравнивание шага: отчётный участок [V_нач, V_кон] делится на ЦЕЛОЕ число
+    # равных шагов, последняя точка точно V_кон — без частичного шага на краю.
+    span = abs(cfg.vEnd_V - cfg.vStart_V)
+    if span > 0 and v_step > 0:
+        n_reported = max(1, int(round(span / v_step)))
+        v_step = span / n_reported
+    low = min(cfg.vStart_V, cfg.vEnd_V)
+    high = max(cfg.vStart_V, cfg.vEnd_V)
+    phys_low = low - g * v_step
+    phys_high = high + g * v_step
+    clipped_low = phys_low < -SYSTEM_V_LIMIT_V
+    clipped_high = phys_high > SYSTEM_V_LIMIT_V
+    if clipped_low:
+        phys_low = -SYSTEM_V_LIMIT_V
+    if clipped_high:
+        phys_high = SYSTEM_V_LIMIT_V
+    return RampPlan(
+        mode=ramp.mode, vStepUsed_V=v_step, stepPeriod_s=step_period,
+        extraDwell_s=max(0.0, step_period - schedule_period_s),
+        guardSteps=g, reportedLow_V=low, reportedHigh_V=high,
+        physicalLow_V=phys_low, physicalHigh_V=phys_high,
+        clippedLow=clipped_low, clippedHigh=clipped_high,
+        requestedRate_V_per_s=rate, achievedRate_V_per_s=v_step / step_period,
+        rateAchieved=rate_achieved,
+    )
+
+
+def ramp_info_from_plan(p: RampPlan) -> RampInfo:
+    """Сводка RampInfo из плана (для RunResult.rampInfo)."""
+    return RampInfo(
+        mode=p.mode, requestedRate_V_per_s=p.requestedRate_V_per_s,
+        achievedRate_V_per_s=p.achievedRate_V_per_s, vStepUsed_V=p.vStepUsed_V,
+        stepPeriod_s=p.stepPeriod_s, guardSteps=p.guardSteps,
+        vPhysicalLow_V=p.physicalLow_V, vPhysicalHigh_V=p.physicalHigh_V,
+        clippedLow=p.clippedLow, clippedHigh=p.clippedHigh,
+        rateAchieved=p.rateAchieved, reportedLow_V=p.reportedLow_V,
+        reportedHigh_V=p.reportedHigh_V,
+    )
+
+
+def branch_plateaus(from_v: float, to_v: float, v_step: float) -> List[float]:
+    """Точки (плато) ветви от from_v к to_v шагом v_step; последняя точка точно
+    to_v (частичный шаг допустим — SMU может встать на произвольный уровень)."""
+    pts = [from_v]
+    direction = (1 if to_v > from_v else (-1 if to_v < from_v else 0))
+    if direction == 0 or not (v_step > 0):
+        return pts
+    v = from_v
+    while abs(to_v - v) > v_step * 0.5:
+        v += direction * v_step
+        if (direction > 0 and v > to_v) or (direction < 0 and v < to_v):
+            v = to_v
+        pts.append(v)
+        if len(pts) > 100000:  # защита от зацикливания
+            break
+    if pts[-1] != to_v:
+        pts.append(to_v)
+    return pts
+
+
+def step_is_guard(v_prev: float, v_next: float, reported_low_v: float,
+                  reported_high_v: float) -> bool:
+    """Шаг ветви защитный ⟺ его середина вне отчётного участка [V_нач, V_кон].
+    (Измерение шага относится к его плато/середине: защитные шаги — те, чьи
+    середины лежат за границами; их измерения идут в журнал с isGuard.)"""
+    mid = (v_prev + v_next) / 2
+    tol = 1e-9
+    return mid < reported_low_v - tol or mid > reported_high_v + tol
+
+
+# ------------------------------ Детектор пробоя ------------------------------
+
+def _solve_lin(A: List[List[float]], b: List[float]) -> Optional[List[float]]:
+    """Решение системы A·x = b методом Гаусса (m ≤ 4)."""
+    m = len(b)
+    M = [row[:] + [b[i]] for i, row in enumerate(A)]
+    for col in range(m):
+        piv = col
+        for r in range(col + 1, m):
+            if abs(M[r][col]) > abs(M[piv][col]):
+                piv = r
+        if abs(M[piv][col]) < 1e-300:
+            return None
+        M[col], M[piv] = M[piv], M[col]
+        for r in range(m):
+            if r == col:
+                continue
+            f = M[r][col] / M[col][col]
+            for c in range(col, m + 1):
+                M[r][c] -= f * M[col][c]
+    return [M[i][m] / M[i][i] for i in range(m)]
+
+
+def _invert_mat(A: List[List[float]]) -> Optional[List[List[float]]]:
+    """Обратная матрица (m ≤ 4) через решение с единичными столбцами."""
+    m = len(A)
+    cols: List[List[float]] = []
+    for j in range(m):
+        e = [1.0 if i == j else 0.0 for i in range(m)]
+        x = _solve_lin(A, e)
+        if x is None:
+            return None
+        cols.append(x)
+    return [[cols[c][i] for c in range(m)] for i in range(m)]
+
+
+class BreakthroughDetector:
+    """Детектор пробоя: причинное окно последних windowSteps измерений утечки,
+    МНК-полином I(V) порядка order, срабатывание = значимость a_p > k·σ(a_p).
+
+    σ(a_p) — НЕ только из остатков МНК (при малом числе степеней свободы
+    остаточная оценка случайно занижается и даёт ложные срабатывания на шуме):
+    σ²(a_p) = σ²_остатки + σ²_этаж, где этаж — аналитическое распространение
+    неопределённости оценки утечки u(L_k) через (XᵀX)⁻¹. Верный знак
+    суперлинейного роста включён в неравенство (k, σ > 0). Подтверждение —
+    confirmWindows окон подряд. Сброс окна — на границе ветвей (направление
+    меняется, МНК по немонотонной абсциссе бессмыслен).
+    """
+
+    def __init__(self, cfg: DetectorConfig):
+        self.cfg = cfg
+        self.vs: List[float] = []
+        self.is_: List[float] = []
+        self.us: List[float] = []
+        self.confirm = 0
+
+    def reset(self) -> None:
+        """Сброс окна (начало ветви)."""
+        self.vs = []
+        self.is_ = []
+        self.us = []
+        self.confirm = 0
+
+    def push(self, v_v: float, i_leak_a: float, u_leak_a: float = 0.0) -> BreakthroughProbe:
+        """Добавить измерение: v — середина шага; i_leak — установившаяся утечка
+        L_k; u_leak — неопределённость оценки L_k (u хвоста апертур; 0 =
+        неизвестна — тогда σ(a_p) только из остатков)."""
+        self.vs.append(v_v)
+        self.is_.append(i_leak_a)
+        self.us.append(u_leak_a if (u_leak_a >= 0 and math.isfinite(u_leak_a)) else 0.0)
+        W = max(2, int(round(self.cfg.windowSteps)))
+        while len(self.vs) > W:
+            self.vs.pop(0)
+            self.is_.pop(0)
+            self.us.pop(0)
+        p = self.cfg.order
+        n = len(self.vs)
+        needed = p + 2  # σ(a_p) требует dof ≥ 1
+        if n < needed:
+            return BreakthroughProbe(v_V=v_v, iLeak_A=i_leak_a, aP=None, sigmaP=None,
+                                     tStat=None, tripped=False,
+                                     confirmCount=self.confirm, windowPoints=n)
+        # Центрированные абсциссы — устойчивость МНК (кривизна инвариантна сдвигу).
+        v_mean = sum(self.vs) / n
+        c = [x - v_mean for x in self.vs]
+        m = p + 1
+        X = []
+        for ci in c:
+            row = [1.0]
+            for d in range(1, p + 1):
+                row.append(ci ** d)
+            X.append(row)
+        # Нормальные уравнения: a = (XᵀX)⁻¹ Xᵀ y
+        XtX = [[0.0] * m for _ in range(m)]
+        Xty = [0.0] * m
+        for i in range(n):
+            for r in range(m):
+                Xty[r] += X[i][r] * self.is_[i]
+                for q in range(m):
+                    XtX[r][q] += X[i][r] * X[i][q]
+        a = _solve_lin(XtX, Xty)
+        cov = _invert_mat(XtX)
+        if a is None or cov is None:
+            return BreakthroughProbe(v_V=v_v, iLeak_A=i_leak_a, aP=None, sigmaP=None,
+                                     tStat=None, tripped=False,
+                                     confirmCount=self.confirm, windowPoints=n)
+        # σ(a_p): остатки МНК …
+        rss = 0.0
+        for i in range(n):
+            fit = sum(a[r] * X[i][r] for r in range(m))
+            res = self.is_[i] - fit
+            rss += res * res
+        dof = n - m
+        s2 = rss / dof if dof > 0 else 0.0
+        sigma_res2 = s2 * cov[p][p]
+        # … ПЛЮС аналитический этаж: распространение u(L_k) через (XᵀX)⁻¹
+        # (max по окну — консервативно; без него при малом dof остаточная оценка
+        # случайно занижается и шум даёт ложные срабатывания).
+        u_max = max(self.us) if self.us else 0.0
+        sigma_floor2 = u_max * u_max * cov[p][p] if u_max > 0 else 0.0
+        sigma_p = math.sqrt(sigma_res2 + sigma_floor2)
+        a_p = a[p]
+        t_stat = (a_p / sigma_p) if sigma_p > 0 else None
+        # Срабатывание: суперлинейный рост (a_p > 0) и значимость a_p > k·σ(a_p).
+        tripped = a_p > 0 and sigma_p > 0 and a_p > self.cfg.significance_k * sigma_p
+        self.confirm = self.confirm + 1 if tripped else 0
+        return BreakthroughProbe(v_V=v_v, iLeak_A=i_leak_a, aP=a_p, sigmaP=sigma_p,
+                                 tStat=t_stat, tripped=tripped,
+                                 confirmCount=self.confirm, windowPoints=n)
+
+    @property
+    def confirmed(self) -> bool:
+        """Подтверждённое срабатывание (confirmWindows окон подряд)."""
+        return self.confirm >= max(1, int(round(self.cfg.confirmWindows)))
+
+    @property
+    def confirm_count(self) -> int:
+        return self.confirm
+
+
+def window_past_onset(v_mid_v: float, v_onset_ref_v: Optional[float],
+                      travel_dir: int, window_steps: int, v_step_v: float) -> bool:
+    """Вердикт «DUT повреждён» на обратном ходу — не по счётчику шагов (широкое
+    мягкое начало пробоя законно накрывает окно детектора на спуске), а когда
+    окно ушло ЗА область пробоя: текущая точка дальше границы срабатывания
+    прямого хода (ближайшей к безопасному концу) на ширину окна в направлении
+    движения."""
+    if v_onset_ref_v is None:
+        return False
+    return (v_mid_v - v_onset_ref_v) * travel_dir >= window_steps * v_step_v - 1e-12
+
+
+def validate_ramp_protection(cfg: MeasurementConfig) -> None:
+    """Валидация рампы и защиты. Бросает ValueError с русским сообщением."""
+    if cfg is None:
+        raise ValueError("Некорректный паспорт программы")
+    if cfg.ramp is None:
+        raise ValueError("Некорректная конфигурация рампы")
+    r = cfg.ramp
+    if r.mode not in ("rate", "step"):
+        raise ValueError("Режим рампы: «rate» (скорость — вход) или «step» (шаг и скорость — входы)")
+    if not (r.rate_V_per_s > 0):
+        raise ValueError("Скорость рампы должна быть > 0 В/с")
+    if not isinstance(r.guardSteps, int) or r.guardSteps < 0 or r.guardSteps > 10:
+        raise ValueError("Вынос рампы guardSteps — целое 0..10 шагов (типично 3–4)")
+    if cfg.protection is None:
+        raise ValueError("Некорректная конфигурация защиты")
+    d = cfg.protection.detector
+    if d is None:
+        raise ValueError("Некорректная конфигурация детектора защиты")
+    if d.order not in (2, 3):
+        raise ValueError("Порядок производной детектора: 2 или 3")
+    if not isinstance(d.windowSteps, int) or d.windowSteps < d.order + 2 or d.windowSteps > 12:
+        raise ValueError(f"Причинное окно детектора — целое {d.order + 2}..12 шагов "
+                         "(σ(a_p) требует минимум порядок+2 точек)")
+    if not (d.significance_k > 0):
+        raise ValueError("Порог значимости детектора k должен быть > 0")
+    if not isinstance(d.confirmWindows, int) or d.confirmWindows < 1 or d.confirmWindows > 4:
+        raise ValueError("Подтверждение детектора — целое 1..4 окон подряд")
+
 
 # ============================== Модель SMU (порт smu.ts) ==============================
 
@@ -935,6 +1445,69 @@ def fast_stored_energy(v: float, dut: DutModel) -> float:
     return _ufast_interp(entry, v) - _ufast_interp(entry, 0.0)
 
 
+# ============================== Мягкий пробой (ДЕМО защиты Е7-12) ==============================
+
+
+def breakdown_current(v: float, dut: DutModel) -> float:
+    """Ток мягкого пробоя: i_bd(V) = bdG_S·exp((V − bdStart_V)/bdWidth_V).
+    bdStart_V ≤ 0 или bdG_S ≤ 0 — пробоя нет (штатные пресеты). Экспоненциальное
+    начало — нелинейный рост утечки, который обязан ловить детектор защиты
+    (2-я/3-я производная I(V)) ДО того как DUT реально ушёл в пробой."""
+    if not (dut.bdG_S > 0) or not (dut.bdStart_V > 0) or not (dut.bdWidth_V > 0):
+        return 0.0
+    e = (v - dut.bdStart_V) / dut.bdWidth_V
+    if e < -60:
+        return 0.0            # глубоко ниже начала — вклад ничтожен
+    if e > 500:
+        return dut.bdG_S * math.exp(500)  # защита от переполнения
+    return dut.bdG_S * math.exp(e)
+
+
+def leak_current(v: float, dut: DutModel) -> float:
+    """Полный ток утечки: G·V + i_bd(V)."""
+    return dut.g_S * v + breakdown_current(v, dut)
+
+
+def _breakdown_segment(v0: float, s: float, d: float,
+                       dut: DutModel) -> Tuple[float, float]:
+    """Заряд и работа тока пробоя на ЛИНЕЙНОМ сегменте v(t) = v0 + s·t,
+    t ∈ [0, d] — ТОЧНЫЕ замкнутые формы (∫ G_bd·e^{(v−Vbd)/w} dt и
+    ∫ G_bd·v·e^{(v−Vbd)/w} dt):
+      Q_bd = (w/s)·G_bd·(e^{(v1−Vbd)/w} − e^{(v0−Vbd)/w})   [s→0: G_bd·e^{(v0−Vbd)/w}·d]
+      W_bd = G_bd·e^{(v0−Vbd)/w}·(v0·(e^{kd}−1)/k + s·(e^{kd}(kd−1)+1)/k²), k = s/w
+             [k→0: G_bd·e^{…}·(v0·d + s·d²/2)]
+    """
+    if not (dut.bdG_S > 0) or not (dut.bdStart_V > 0) or not (dut.bdWidth_V > 0):
+        return 0.0, 0.0
+    w = dut.bdWidth_V
+
+    def clip(x: float) -> float:
+        return min(max(x, -60.0), 500.0)
+
+    e0 = math.exp(clip((v0 - dut.bdStart_V) / w))
+    v1 = v0 + s * d
+    e1 = math.exp(clip((v1 - dut.bdStart_V) / w))
+    g = dut.bdG_S
+    # Заряд: (w/s)·g·(e1 − e0); s→0 — предел g·e0·d.
+    if abs(s) > 1e-15:
+        q = (w / s) * g * (e1 - e0)
+        if not math.isfinite(q):
+            q = 0.0
+    else:
+        q = g * e0 * d
+    # Работа: g·e0·(v0·(e^{kd}−1)/k + s·(e^{kd}(kd−1)+1)/k²), k = s/w; k→0 — g·e0·(v0·d + s·d²/2)
+    k = s / w
+    kd = k * d
+    if abs(kd) < 1e-9:
+        wd = v0 * d + (s * d * d) / 2
+    else:
+        ekd = math.exp(min(kd, 500.0))
+        wd = (v0 * (ekd - 1)) / k + (s * (ekd * (kd - 1) + 1)) / (k * k)
+        if not math.isfinite(wd):
+            wd = 0.0
+    return q, g * e0 * wd
+
+
 @dataclass
 class ModelState:
     x: List[float] = field(default_factory=list)  # напряжения на C_m релаксационных ветвей
@@ -968,6 +1541,10 @@ def propagate_segment(state: ModelState, v0: float, s: float, d: float,
     v2_integral = v0 * v0 * d + v0 * s * d * d + (s * s * d * d * d) / 3
     leak_work = dut.g_S * v2_integral
     leak_charge = dut.g_S * v_integral
+    # Мягкий пробой — точные замкнутые формы заряда и работы на сегменте.
+    bd_q, bd_w = _breakdown_segment(v0, s, d, dut)
+    leak_charge += bd_q
+    leak_work_total = leak_work + bd_w
 
     x_new: List[float] = [0.0] * n
     q_branch: List[float] = [0.0] * n
@@ -1008,8 +1585,8 @@ def propagate_segment(state: ModelState, v0: float, s: float, d: float,
 
     return SegmentResult(
         xNew=x_new, qFast=q_fast, qBranch=q_branch, qLeak=leak_charge,
-        wPort=u1 - u0 + leak_work + branch_work_sum,
-        dissipated=leak_work + branch_loss_sum,
+        wPort=u1 - u0 + leak_work_total + branch_work_sum,
+        dissipated=leak_work_total + branch_loss_sum,
         dU=u1 - u0 + branch_du,
     )
 
@@ -1224,10 +1801,15 @@ def hf_admittance(dut: DutModel, v_d: float, omega: float) -> Tuple[float, float
       Y(omega) = G + j*omega*C_fast(v_d) + Sum_m j*omega*C_m/(1 + j*omega*tau_m)
 
     точный линейный анализ цепи (Cp — параллельный эквивалент, §9).
+    G включает малосигнальную проводимость мягкого пробоя (ДЕМО защиты):
+    d(i_bd)/dV = i_bd/bdWidth_V.
     Сопротивление 20 кОм в DC-ветви в тракт 1 МГц НЕ входит (METHOD §2).
     Возвращает (g_S, b_S, cP_F): B > 0 для ёмкости, Cp = B/omega.
     """
-    re_y = dut.g_S
+    g_small = dut.g_S + (breakdown_current(v_d, dut) / dut.bdWidth_V
+                         if (dut.bdG_S > 0 and dut.bdStart_V > 0 and dut.bdWidth_V > 0)
+                         else 0.0)
+    re_y = g_small
     im_y = omega * fast_capacitance(v_d, dut)
     for br in dut.branches:
         w_tau = omega * br.tau_s
@@ -1239,10 +1821,17 @@ def hf_admittance(dut: DutModel, v_d: float, omega: float) -> Tuple[float, float
 
 def bias_endpoint(dut: DutModel, x: Sequence[float], v_source: float,
                   r_bias: float) -> Tuple[float, float, float]:
-    """Установившаяся рабочая точка DUT: V_DUT = V_S − R·I_bias (METHOD §2, §11).
+    """Установившаяся рабочая точка DUT при источнике v_source через R
+    (METHOD §2, §11):
 
-    i_bias = G·v_d + Sum_m C_m*(v_d − x_m)/tau_m (ёмкости DC не проводят);
-    линейно по v_d -> прямое решение. Возвращает (v_source, i_bias, v_dut).
+      i_bias = G·v_d + i_bd(v_d) + Sum_m C_m*(v_d − x_m)/tau_m
+      (ёмкости в установившемся режиме не проводят: DC-ток дают только
+      утечка — в т.ч. мягкий пробой — и недорелаксировавшие ветви)
+      v_d = v_source − R·i_bias
+
+    Линейно по v_d без i_bd → прямое решение; член мягкого пробоя i_bd(v_d) —
+    неподвижная точка (сжимающее отображение: R·(di_bd/dV) ≪ 1+R·k),
+    12 итераций. Возвращает (v_source, i_bias, v_dut).
     """
     k = dut.g_S
     s = 0.0
@@ -1250,9 +1839,17 @@ def bias_endpoint(dut: DutModel, x: Sequence[float], v_source: float,
         xm = x[m] if m < len(x) else v_source
         k += br.c_F / br.tau_s
         s -= br.c_F * xm / br.tau_s
+    # v_d·(1 + R·k) = v_source − R·(s + i_bd(v_d)) — итерации по i_bd
     denom = 1.0 + r_bias * k
     v_d = (v_source - r_bias * s) / denom
-    return v_source, k * v_d + s, v_d
+    for _it in range(12):
+        i_bd = breakdown_current(v_d, dut)
+        v_next = (v_source - r_bias * (s + i_bd)) / denom
+        if abs(v_next - v_d) < 1e-15 * (1 + abs(v_d)):
+            v_d = v_next
+            break
+        v_d = v_next
+    return v_source, k * v_d + s + breakdown_current(v_d, dut), v_d
 
 
 def quantize5(value: float) -> float:
@@ -1961,6 +2558,7 @@ def validate_config(cfg: MeasurementConfig) -> None:
     """Валидация паспорта программы (§5). Бросает ValueError с русским сообщением."""
     if cfg is None:
         raise ValueError("Некорректный паспорт программы")
+    validate_ramp_protection(cfg)  # рампа (режим, скорость, вынос) + защита Е7-12
     for f in NUMERIC_CONFIG_FIELDS:
         v = getattr(cfg, f)
         if not isinstance(v, (int, float)) or not math.isfinite(v):
@@ -2093,18 +2691,36 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
     n_win = len(win_a)
     is_proto_b = cfg.protocol == "aperture_charge"
     eff_tail_points = min(cfg.tailPoints, n_win)
-    n_steps = max(1, round(abs(cfg.vEnd_V - cfg.vStart_V) / cfg.vStep_V))
 
-    fwd_points: List[float] = []
-    for i in range(n_steps + 1):
-        fwd_points.append(cfg.vEnd_V if i == n_steps else cfg.vStart_V + i * cfg.vStep_V)
+    # ---- Рампа (вынос + режим задания): период шага из расписания (v1.4.0) ----
+    # Период шага: апертуры/переход (§5) + выдержка плато ВЧ (Е7-12, METHOD §9).
+    n_hf_cfg = max(1, int(e712.averages)) if e712 is not None else 0
+    t_hf_hold = (2 * e712.timeBoundS_s + n_hf_cfg * e712.cycleTime_s
+                 if e712 is not None else 0.0)
+    schedule_period_s = (max(win_b[-1], cfg.tranDelay_s + cfg.tranTime_s) if is_proto_b
+                         else cfg.trigInterval_s) + t_hf_hold
+    ramp_plan = build_ramp_plan(cfg, schedule_period_s)
+    g_guard = ramp_plan.guardSteps
+    v_step = ramp_plan.vStepUsed_V
+    extra_dwell_s = ramp_plan.extraDwell_s
+    ramp_info = ramp_info_from_plan(ramp_plan)
+    # Направление прямого хода: vStart → vEnd (знак). Физическая ветвь прямого
+    # хода: вынос g шагов ЗА vStart (откуда приходит) и g шагов ЗА vEnd (куда идёт).
+    t_fwd = 1 if cfg.vEnd_V >= cfg.vStart_V else -1
+    fwd_from = cfg.vStart_V - g_guard * v_step * t_fwd
+    fwd_to = cfg.vEnd_V + g_guard * v_step * t_fwd
+    rev_from = fwd_to
+    rev_to = fwd_from
 
-    # Подготовка §7.1: релаксация на preBias; переход к первой точке развёртки.
+    # Подготовка §7.1: релаксация на preBias; если начальное напряжение первой
+    # развёртки (физическое начало рампы с выносом) отличается от preBias —
+    # не наблюдаемый переход к нему и повторная выдержка той же длительности
+    # (состояние ветвей непрерывно переносится).
     max_tau = max((br.tau_s for br in dut.branches), default=0.0)
     state0 = relax_state(settle_state(cfg.preBias_V, dut), cfg.preBias_V,
                          cfg.preBiasDuration_s, dut)
     first_dir = cfg.directions[0]
-    first_point = fwd_points[0] if first_dir == "forward" else fwd_points[n_steps]
+    first_point = fwd_from if first_dir == "forward" else rev_from
     if abs(first_point - cfg.preBias_V) > 1e-12:
         state0 = relax_state(state0, first_point, cfg.preBiasDuration_s, dut)
     prebias_confirmed = (cfg.preBiasDuration_s >= 5 * max_tau and
@@ -2291,7 +2907,13 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
         elif "COMPLIANCE_EXCEEDED" in step_flags:
             stop = "COMPLIANCE"
         else:
-            if abs(analysis.tailB) > 10 * cfg.tailLimit_A and len(tail_b_history) >= 3:
+            # Грубый легаси-стоп «рост утечки» ЗАМЕНЯЕТСЯ защитой-разворотом, когда
+            # защита включена: блокировка недопустима (сорвёт измерение или
+            # оставит DUT под смещением) — вместо неё работает детектор
+            # производной с разворотом рампы. При выключенной защите — прежний
+            # стоп §7.3.
+            if (not (cfg.protection is not None and cfg.protection.enabled) and
+                    abs(analysis.tailB) > 10 * cfg.tailLimit_A and len(tail_b_history) >= 3):
                 L = len(tail_b_history)
                 if tail_b_history[L - 3] < tail_b_history[L - 2] < tail_b_history[L - 1]:
                     stop = "BREAKDOWN_OR_LEAKAGE_GROWTH"
@@ -2329,120 +2951,264 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
 
         return step, state_after, stop
 
-    # ---- Циклы × направления × шаги ----
+    # ---- План ветвей: циклы × направления; защита может развернуть рампу (v1.4.0) ----
+    # Физическая ветвь = вынос guardSteps шагов за ОБЕ границы отчётного участка:
+    # прямой ход — от (vStart − g·ΔV в сторону хода) до (vEnd + g·ΔV), обратный —
+    # наоборот. Защитные шаги исполняются и измеряются (окно СС/детектора без них
+    # неполно у границ), в журнал идут с isGuard, в отчёт не входят.
+    branches: List[dict] = []
     for cycle in range(1, cfg.cycles + 1):
-        if stop_reason or interrupted:
-            break
         for direction in cfg.directions:
+            branches.append(dict(
+                cycle=cycle, direction=direction,
+                fromV=(fwd_from if direction == "forward" else rev_from),
+                toV=(fwd_to if direction == "forward" else rev_to),
+                injected=False, reversalFrom=None))
+    if not branches:
+        branches.append(dict(cycle=1, direction="forward", fromV=fwd_from, toV=fwd_to,
+                             injected=False, reversalFrom=None))
+
+    # ---- Защита Е7-12: детектор пробоя по производной утечки (данные B2910BL) ----
+    protection_enabled = bool(cfg.protection is not None and cfg.protection.enabled)
+    detector = (BreakthroughDetector(cfg.protection.detector)
+                if protection_enabled and cfg.protection is not None else None)
+    det_window = (max(2, int(round(cfg.protection.detector.windowSteps)))
+                  if detector is not None else 0)
+    reversal_done = False  # ОДНОКРАТНОСТЬ разворота: дошёл до предпробоя — неминуемый возврат
+    # Самая ранняя точка срабатывания прямого хода (ближайшая к безопасному концу):
+    # граница области пробоя для вердикта «DUT повреждён» на обратном ходу.
+    v_onset_ref: Optional[float] = None
+
+    # ---- Ветви × шаги ----
+    bi = 0
+    while bi < len(branches) and not stop_reason and not interrupted:
+        branch = branches[bi]
+        points = branch_plateaus(branch["fromV"], branch["toV"], v_step)
+        run: Optional[RunResult] = None
+        # Окно детектора причинное и сбрасывается на границе ветвей: МНК по
+        # немонотонной абсциссе бессмыслен.
+        if detector is not None:
+            detector.reset()
+        branch_probes: List[BreakthroughProbe] = []
+        branch_step_count = 0
+        n_branch_steps = len(points) - 1
+
+        for k in range(n_branch_steps):
             if stop_reason or interrupted:
                 break
-            points = fwd_points if direction == "forward" else list(reversed(fwd_points))
-            run: Optional[RunResult] = None
-            for k in range(n_steps):
-                if stop_reason or interrupted:
-                    break
-                v_prev = points[k]
-                v_next = points[k + 1]
-                is_first_overall = executed_steps == 0
-                pre_settled = prebias_confirmed if is_first_overall else k > 0
-                state_before = state
-                step, state_after, stop = run_step(direction, k, v_prev, v_next, pre_settled)
-                state = state_after
-                if run is None:
-                    run = make_run(direction, cycle)
-                    runs.append(run)
+            v_prev = points[k]
+            v_next = points[k + 1]
+            # Направление движения ветви (для «окно ушло за область пробоя»)
+            travel_dir = 1 if branch["toV"] >= branch["fromV"] else -1
+            is_first_overall = executed_steps == 0
+            # §7.1/§7.3: первый шаг ветви без отдельной подготовки — false. Вынос
+            # рампы лечит и это: первый ОТЧЁТНЫЙ шаг имеет g защитных шагов до себя.
+            pre_settled = prebias_confirmed if is_first_overall else k > 0
+            state_before = state
+            step, state_after, stop = run_step(branch["direction"], k, v_prev, v_next, pre_settled)
+            state = state_after
+            if run is None:
+                run = make_run(branch["direction"], branch["cycle"])
+                runs.append(run)
+                run.rampInfo = ramp_info
+                if branch["injected"] and branch["reversalFrom"] is not None:
+                    run.reversal = branch["reversalFrom"]  # метка: ветвь начата защитой
 
-                # ---- Совмещённый опыт QS+HF (METHOD.pdf): HF на плато шага ----
-                if e712 is not None:
-                    r_bias = e712.rBias_ohm
-                    n_hf = max(1, int(e712.averages))
-                    t_hold = 2 * e712.timeBoundS_s + n_hf * e712.cycleTime_s
-                    # Концы шага (§11 --derive-voltage): V_DUT = V_S − R·I_bias
-                    _, i_bef, vd_bef = bias_endpoint(dut, state_before.x, v_prev, r_bias)
-                    _, i_aft, vd_aft = bias_endpoint(dut, state_after.x, v_next, r_bias)
-                    # Выдержка плато: ветви релаксируют и во время HF-измерений
-                    state_plateau = relax_state(state_after, v_next, t_hold, dut)
-                    _, i_hf, vd_hf = bias_endpoint(dut, state_plateau.x, v_next, r_bias)
-                    omega = 2.0 * math.pi * E712_FREQUENCY_HZ
-                    plateau_start = max(win_b[-1], cfg.tranDelay_s + cfg.tranTime_s)
-                    plateau_end = plateau_start + t_hold
-                    records: List[HfRecord] = []
-                    for n_i in range(n_hf):
-                        w_start = plateau_start + e712.timeBoundS_s + n_i * e712.cycleTime_s
-                        w_end = w_start + e712.cycleTime_s
-                        inside = (w_start - e712.timeBoundS_s >= plateau_start - 1e-12 and
-                                  w_end + e712.timeBoundS_s <= plateau_end + 1e-12)
-                        g_true, _b_true, cp_true = hf_admittance(dut, vd_hf, omega)
-                        g_q = quantize5(g_true + gauss(rng) * e712.uGAbs_S)
-                        c_q = quantize5(cp_true * (1.0 + gauss(rng) * e712.uC_rel))
-                        records.append(HfRecord(
-                            run=run.label, direction=direction, step=k,
-                            start_s=w_start, end_s=w_end,
-                            plateauStart_s=plateau_start, plateauEnd_s=plateau_end,
-                            frequency_Hz=E712_FREQUENCY_HZ, g_S=g_q,
-                            b_S=omega * c_q, vacRms_V=e712.vacRms_V, vdc_V=vd_hf,
-                            cP_F=c_q, insidePlateau=inside,
-                            vdcDiff_V=vd_hf - vd_aft))
-                    step.hf = records
-                    step.vSourceBefore_V = v_prev
-                    step.vSourceAfter_V = v_next
-                    step.iBiasBefore_A = i_bef
-                    step.iBiasAfter_A = i_aft
-                    step.rBias_ohm = r_bias
-                    if r_bias > 0:
-                        # §11: напряжения — реальные установившиеся напряжения DUT
-                        step.vBefore_V = vd_bef
-                        step.vAfter_V = vd_aft
-                        dv_dut = vd_aft - vd_bef
-                        step.dv_V = dv_dut
-                        step.vMid_V = (vd_bef + vd_aft) / 2.0
-                        if dv_dut != 0:
-                            step.cSec_F = step.qCorrected_C / dv_dut
-                            step.uC_F = step.uQ_C / abs(dv_dut)
-                    if any(not r_.insidePlateau for r_ in records):
-                        step.flags.append("HF_NOT_ON_PLATEAU")
-                    vdc_diff = records[0].vdcDiff_V if records else 0.0
-                    if abs(vdc_diff) > 0.01 * max(abs(step.dv_V), 1e-3):
-                        step.flags.append("HF_DC_MISMATCH")
-                    # §5: τ = R·C — доля заряда ступени до первой апертуры RC
-                    c_tot = fast_capacitance(step.vMid_V, dut) + sum(
-                        br.c_F for br in dut.branches)
-                    tau_rc = r_bias * c_tot
-                    if win_a[0] > 0 and tau_rc > 0:
-                        missed_frac = -math.expm1(-win_a[0] / tau_rc)
-                        if missed_frac > cfg.convergencePct / 100.0:
-                            step.flags.append("RC_INITIAL_GAP_SIGNIFICANT")
-                    step.flags = list(dict.fromkeys(step.flags))
-                    # Состояние на следующий шаг — после выдержки плато
-                    state = state_plateau
-                    c_mean = sum(r_.cP_F for r_ in records) / len(records)
-                    g_mean = sum(r_.g_S for r_ in records) / len(records)
-                    run.hfCurve.append(HfCurvePoint(
-                        vdc_V=vd_hf, cP_F=c_mean, g_S=g_mean, direction=direction,
-                        insidePlateau=all(r_.insidePlateau for r_ in records),
-                        usable=(step.preSettled and step.usableForPair
-                                and all(r_.insidePlateau for r_ in records))))
-                    if run.rBias_ohm is None:
-                        run.rBias_ohm = r_bias
+            # Защитный шаг рампы: середина вне отчётного участка [V_нач, V_кон]
+            is_guard = (ramp_plan.guardSteps > 0 and
+                        step_is_guard(v_prev, v_next, ramp_plan.reportedLow_V,
+                                      ramp_plan.reportedHigh_V))
+            if is_guard:
+                step.isGuard = True
+                if "RAMP_GUARD" not in step.flags:
+                    step.flags.append("RAMP_GUARD")
 
-                run.steps.append(step)
-                run.cvCurve.append(CvPoint(
-                    vMid_V=step.vMid_V, cSec_F=step.cSec_F, uC_F=step.uC_F,
-                    cSecTrue_F=step.truth.cSecTrue_F if step.truth else None,
-                    direction=direction, usable=step.usableForPair,
-                ))
-                run.wPortTotal_J += step.wPort_J
-                run.dUTotal_J += step.dU_J
-                run.dissipatedTotal_J += step.dissipated_J
-                executed_steps += 1
-                if progress is not None:
-                    if not progress(f"{run.label}: шаг {k + 1}/{n_steps}"):
-                        interrupted = True
-                        stop = "USER_STOP"
-                if stop:
-                    stop_reason = stop
-                    run.stopped = True
-                    run.stopReason = stop
+            # ---- Совмещённый опыт QS+HF (METHOD.pdf): HF на плато шага ----
+            if e712 is not None:
+                r_bias = e712.rBias_ohm
+                n_hf = max(1, int(e712.averages))
+                t_hold = (2 * e712.timeBoundS_s + n_hf * e712.cycleTime_s
+                          + extra_dwell_s)
+                # Концы шага (§11 --derive-voltage): V_DUT = V_S − R·I_bias
+                _, i_bef, vd_bef = bias_endpoint(dut, state_before.x, v_prev, r_bias)
+                _, i_aft, vd_aft = bias_endpoint(dut, state_after.x, v_next, r_bias)
+                # Выдержка плато: ветви релаксируют и во время HF-измерений
+                state_plateau = relax_state(state_after, v_next, t_hold, dut)
+                _, i_hf, vd_hf = bias_endpoint(dut, state_plateau.x, v_next, r_bias)
+                omega = 2.0 * math.pi * E712_FREQUENCY_HZ
+                plateau_start = max(win_b[-1], cfg.tranDelay_s + cfg.tranTime_s)
+                plateau_end = plateau_start + t_hold
+                records: List[HfRecord] = []
+                for n_i in range(n_hf):
+                    w_start = plateau_start + e712.timeBoundS_s + n_i * e712.cycleTime_s
+                    w_end = w_start + e712.cycleTime_s
+                    inside = (w_start - e712.timeBoundS_s >= plateau_start - 1e-12 and
+                              w_end + e712.timeBoundS_s <= plateau_end + 1e-12)
+                    g_true, _b_true, cp_true = hf_admittance(dut, vd_hf, omega)
+                    g_q = quantize5(g_true + gauss(rng) * e712.uGAbs_S)
+                    c_q = quantize5(cp_true * (1.0 + gauss(rng) * e712.uC_rel))
+                    records.append(HfRecord(
+                        run=run.label, direction=branch["direction"], step=k,
+                        start_s=w_start, end_s=w_end,
+                        plateauStart_s=plateau_start, plateauEnd_s=plateau_end,
+                        frequency_Hz=E712_FREQUENCY_HZ, g_S=g_q,
+                        b_S=omega * c_q, vacRms_V=e712.vacRms_V, vdc_V=vd_hf,
+                        cP_F=c_q, insidePlateau=inside,
+                        vdcDiff_V=vd_hf - vd_aft))
+                step.hf = records
+                step.vSourceBefore_V = v_prev
+                step.vSourceAfter_V = v_next
+                step.iBiasBefore_A = i_bef
+                step.iBiasAfter_A = i_aft
+                step.rBias_ohm = r_bias
+                if r_bias > 0:
+                    # §11: напряжения — реальные установившиеся напряжения DUT
+                    step.vBefore_V = vd_bef
+                    step.vAfter_V = vd_aft
+                    dv_dut = vd_aft - vd_bef
+                    step.dv_V = dv_dut
+                    step.vMid_V = (vd_bef + vd_aft) / 2.0
+                    if dv_dut != 0:
+                        step.cSec_F = step.qCorrected_C / dv_dut
+                        step.uC_F = step.uQ_C / abs(dv_dut)
+                if any(not r_.insidePlateau for r_ in records):
+                    step.flags.append("HF_NOT_ON_PLATEAU")
+                vdc_diff = records[0].vdcDiff_V if records else 0.0
+                if abs(vdc_diff) > 0.01 * max(abs(step.dv_V), 1e-3):
+                    step.flags.append("HF_DC_MISMATCH")
+                # §5: τ = R·C — доля заряда ступени до первой апертуры RC
+                c_tot = fast_capacitance(step.vMid_V, dut) + sum(
+                    br.c_F for br in dut.branches)
+                tau_rc = r_bias * c_tot
+                if win_a[0] > 0 and tau_rc > 0:
+                    missed_frac = -math.expm1(-win_a[0] / tau_rc)
+                    if missed_frac > cfg.convergencePct / 100.0:
+                        step.flags.append("RC_INITIAL_GAP_SIGNIFICANT")
+                step.flags = list(dict.fromkeys(step.flags))
+                # Состояние на следующий шаг — после выдержки плато
+                state = state_plateau
+                c_mean = sum(r_.cP_F for r_ in records) / len(records)
+                g_mean = sum(r_.g_S for r_ in records) / len(records)
+                run.hfCurve.append(HfCurvePoint(
+                    vdc_V=vd_hf, cP_F=c_mean, g_S=g_mean, direction=branch["direction"],
+                    insidePlateau=all(r_.insidePlateau for r_ in records),
+                    usable=(step.preSettled and step.usableForPair
+                            and all(r_.insidePlateau for r_ in records)),
+                    isGuard=is_guard))
+                if run.rBias_ohm is None:
+                    run.rBias_ohm = r_bias
+            elif extra_dwell_s > 0:
+                # Выдержка плато сверх расписания (режим «шаг и скорость»):
+                # DUT релаксирует и во время выдержки.
+                state = relax_state(state_after, v_next, extra_dwell_s, dut)
+
+            run.steps.append(step)
+            run.cvCurve.append(CvPoint(
+                vMid_V=step.vMid_V, cSec_F=step.cSec_F, uC_F=step.uC_F,
+                cSecTrue_F=step.truth.cSecTrue_F if step.truth else None,
+                direction=branch["direction"], usable=step.usableForPair,
+                isGuard=is_guard,
+            ))
+            run.wPortTotal_J += step.wPort_J
+            run.dUTotal_J += step.dU_J
+            run.dissipatedTotal_J += step.dissipated_J
+            executed_steps += 1
+            branch_step_count += 1
+            if progress is not None:
+                if not progress(f"{run.label}: шаг {k + 1}/{n_branch_steps}"):
+                    interrupted = True
+                    stop = "USER_STOP"
+
+            # ---- Защита: непрерывное наблюдение производной утечки (после шага) ----
+            if detector is not None and not stop:
+                # Установившаяся утечка L_k: оценка хвоста апертур (протокол B);
+                # протокол A — ток единственного окна. С ней — неопределённость
+                # оценки: σ(a_p) детектора получает аналитический этаж.
+                if is_proto_b:
+                    i_leak = step.tailB_A
+                    u_leak = step.tailUB_A
+                else:
+                    i_leak = (step.kuhn.iMeas_A if step.kuhn is not None
+                              else (step.apertures[0].i_avg_A if step.apertures else 0.0))
+                    u_leak = step.apertures[0].u_i_A if step.apertures else 0.0
+                probe = detector.push(step.vMid_V, i_leak, u_leak)
+                branch_probes.append(probe)
+                step.protection = probe
+                if probe.tripped:
+                    if "PROTECTION_WINDOW_TRIPPED" not in step.flags:
+                        step.flags.append("PROTECTION_WINDOW_TRIPPED")
+                    # Граница области пробоя: срабатывание прямого хода, ближайшее
+                    # к безопасному концу рампы (для вердикта на обратном ходу).
+                    if not branch["injected"]:
+                        if (v_onset_ref is None or
+                                abs(step.vMid_V - branch["fromV"]) <
+                                abs(v_onset_ref - branch["fromV"])):
+                            v_onset_ref = step.vMid_V
+                    elif v_onset_ref is None:
+                        v_onset_ref = step.vMid_V  # деградация на обратном ходу
+                if detector.confirmed:
+                    if not reversal_done:
+                        # ОДНОКРАТНЫЙ РАЗВОРОТ РАМПЫ — не блокировка: блокировка
+                        # либо сорвёт измерение без результата, либо оставит DUT
+                        # под опасным смещением (SMU держит последнюю точку).
+                        # Разворот возвращает смещение и сохраняет результат:
+                        # прямая ветвь до точки разворота + обратная от неё.
+                        reversal_done = True
+                        run.stopped = True
+                        run.stopReason = "PROTECTION_REVERSAL"
+                        if "PROTECTION_REVERSED" not in run.steps[-1].flags:
+                            run.steps[-1].flags.append("PROTECTION_REVERSED")
+                        run.protection = ProtectionSummary(
+                            enabled=True, triggered=True, triggerStep=k,
+                            triggerV_V=v_next, damaged=False, damagedStep=None,
+                            probeLog=branch_probes)
+                        # Остальной план снимается; добавляется обратная ветвь от
+                        # разворота до физического начала рампы (свои защитные
+                        # шаги там уже есть).
+                        del branches[bi + 1:]
+                        branches.append(dict(
+                            cycle=branch["cycle"],
+                            direction=("reverse" if branch["direction"] == "forward"
+                                       else "forward"),
+                            fromV=v_next,
+                            toV=(fwd_from if branch["direction"] == "forward"
+                                 else rev_from),
+                            injected=True,
+                            reversalFrom=ReversalMark(step=k, v_V=v_next)))
+                        break
+                    else:
+                        # Вердикт «DUT повреждён» — НЕ по счётчику шагов (широкое
+                        # мягкое начало пробоя законно накрывает окно на спуске), а
+                        # когда окно ушло ЗА область пробоя; производная не
+                        # успокаивается и там — ускоренный возврат уровнями БЕЗ
+                        # измерений (управляемое завершение, не блокировка).
+                        past_onset = window_past_onset(step.vMid_V, v_onset_ref,
+                                                       travel_dir, det_window, v_step)
+                        grace = max(1, int(round(cfg.protection.detector.confirmWindows)))
+                        if past_onset and branch_step_count >= grace:
+                            run.stopped = True
+                            run.stopReason = "PROTECTION_DUT_DAMAGED"
+                            if "PROTECTION_DUT_DAMAGED" not in run.steps[-1].flags:
+                                run.steps[-1].flags.append("PROTECTION_DUT_DAMAGED")
+                            run.protection = ProtectionSummary(
+                                enabled=True, triggered=True, triggerStep=None,
+                                triggerV_V=None, damaged=True, damagedStep=k,
+                                probeLog=branch_probes)
+                            stop_reason = "PROTECTION_DUT_DAMAGED"
+                            break
+
+            if stop:
+                stop_reason = stop
+                run.stopped = True
+                run.stopReason = stop
+
+        # Сводка защиты прогона (телеметрия детектора; для UI), если ещё не заполнена
+        if run is not None and run.protection is None:
+            run.protection = ProtectionSummary(
+                enabled=protection_enabled, triggered=False, triggerStep=None,
+                triggerV_V=None, damaged=False, damagedStep=None,
+                probeLog=(branch_probes if protection_enabled else []))
+        bi += 1
 
     if interrupted and not stop_reason:
         stop_reason = "USER_STOP"
@@ -2603,12 +3369,123 @@ def execute_verification(req: VerificationRequest) -> VerificationResult:
 #  * B2900B-BL Programming Guide, Edition 1:
 #      :SENS:FUNC / :SENS:REM / :SENS:CURR:PROT / :SENS:CURR:RANG:AUTO /
 #      :SENS:CURR:NPLC / :SOUR:FUNC:MODE / :SOUR:VOLT:MODE SWE|FIX /
-#      :SOUR:VOLT:STAR|STOP|STEP / :SOUR:SWE:DIR|SPAC|RANG /
+#      :SOUR:VOLT:STAR|STOP|STEP|POIN / :SOUR:SWE:DIR|STA|SPAC|RANG /
 #      :SOUR:VOLT (уровень) / :SOUR:VOLT:TRIG (уровень по триггеру) /
 #      :TRIG:SOUR TIM / :TRIG:TIM / :TRIG:COUN / :TRIG:TRAN:DEL / :TRIG:ACQ:DEL /
 #      :SYST:TIME:TIM:COUN:RES:AUTO / :OUTP / :INIT:IMM / *WAI /
 #      :FETC:ARR:CURR? / *CAL? / *TST?
 #  Autozero и измерительные фильтры — сверять по SCPI Command Reference (§14 №7).
+#
+# РАМПА С ВЫНОСОМ (v1.4.0): физическая развёртка шире отчётного участка
+# [V_нач, V_кон] на guardSteps шагов с каждой стороны (RampConfig):
+# скользящее среднее и скорость на границах полны, а не усечены. Защитные
+# шаги помечаются в комментариях скрипта и в журнал идут с isGuard.
+#
+# ЗАЩИТА Е7-12 (пробой DUT): в пошаговом режиме (протокол B) после КАЖДОГО шага
+# управляющая программа читает токи, оценивает установившуюся утечку (хвост
+# апертур) и ведёт причинный детектор: МНК-полином I(V) порядка 2/3 по окну
+# windowSteps шагов; срабатывание = a_p > k·σ(a_p); подтверждение
+# confirmWindows окон подряд → ОДНОКРАТНЫЙ РАЗВОРОТ рампы (не блокировка).
+
+
+def _schedule_period_of(cfg: MeasurementConfig, e712: Optional[E712Config] = None) -> float:
+    """Период шага из расписания (тот же, что в движке): апертуры + выдержка плато ВЧ."""
+    _wa, wb = aperture_times(cfg)
+    is_proto_b = cfg.protocol == "aperture_charge"
+    t_hf_hold = (2 * e712.timeBoundS_s + max(1, int(e712.averages)) * e712.cycleTime_s
+                 if e712 is not None else 0.0)
+    return ((max(wb[-1], cfg.tranDelay_s + cfg.tranTime_s) if is_proto_b
+             else cfg.trigInterval_s) + t_hf_hold)
+
+
+def _ramp_context(cfg: MeasurementConfig, direction: str,
+                  e712: Optional[E712Config] = None) -> Tuple[RampPlan, List[float]]:
+    """План рампы и точки ветви (с выносом guardSteps шагов за обе границы)."""
+    plan = build_ramp_plan(cfg, _schedule_period_of(cfg, e712))
+    g = plan.guardSteps
+    v_step = plan.vStepUsed_V
+    t_fwd = 1 if cfg.vEnd_V >= cfg.vStart_V else -1
+    fwd_from = cfg.vStart_V - g * v_step * t_fwd
+    fwd_to = cfg.vEnd_V + g * v_step * t_fwd
+    from_v = fwd_from if direction == "forward" else fwd_to
+    to_v = fwd_to if direction == "forward" else fwd_from
+    return plan, branch_plateaus(from_v, to_v, v_step)
+
+
+def _ramp_header_lines(plan: RampPlan) -> List[str]:
+    """Комментарий-шапка рампы: режим, скорость, вынос, отчётный участок."""
+    out = ["' === РАМПА (явный выбор режима задания) ==="]
+    if plan.mode == "rate":
+        out.append(f"' Режим «скорость — вход»: {fmt_scpi(plan.requestedRate_V_per_s)} В/с; "
+                   "ΔV = скорость × период шага")
+        out.append(f"'   период шага (расписание) = {fmt_scpi(plan.stepPeriod_s)} с → "
+                   f"ΔV = {fmt_scpi(plan.vStepUsed_V)} В (производная)")
+    else:
+        out.append(f"' Режим «шаг и скорость — входы»: ΔV = {fmt_scpi(plan.vStepUsed_V)} В, "
+                   f"скорость {fmt_scpi(plan.requestedRate_V_per_s)} В/с")
+        out.append(f"'   требуемый период = ΔV/скорость = "
+                   f"{fmt_scpi(plan.vStepUsed_V / plan.requestedRate_V_per_s)} с; "
+                   f"расписание {fmt_scpi(plan.stepPeriod_s)} с"
+                   + ("" if plan.rateAchieved else
+                      " → фактическая скорость НИЖЕ заданной (расписание длиннее)"))
+    out.append(f"' Фактическая скорость: {fmt_scpi(plan.achievedRate_V_per_s)} В/с")
+    out.append(f"' ВЫНОС: {plan.guardSteps} шагов за отчётный участок "
+               f"[{fmt_scpi(plan.reportedLow_V)} … {fmt_scpi(plan.reportedHigh_V)}] В → "
+               f"физическая рампа [{fmt_scpi(plan.physicalLow_V)} … "
+               f"{fmt_scpi(plan.physicalHigh_V)}] В")
+    out.append("' Зачем: скользящее среднее (центрированное окно) и скорость на ГРАНИЦАХ отчётного")
+    out.append("' участка должны быть полны — без выноса измерение у границ искажено. Защитные шаги")
+    out.append("' исполняются и измеряются (окно без них неполно), в журнал идут с признаком isGuard.")
+    if plan.clippedLow or plan.clippedHigh:
+        out.append(f"' ! Вынос ограничен пределом системы ±{fmt_scpi(SYSTEM_V_LIMIT_V)} В "
+                   "(METHOD §12) — окно СС на границе усечено")
+    out.append("")
+    return out
+
+
+def _protection_header_lines(cfg: MeasurementConfig) -> List[str]:
+    """Комментарий-шапка защиты Е7-12 (детектор + разворот + вердикт)."""
+    out = ["' === ЗАЩИТА Е7-12 (пробой DUT) — ПО ДАННЫМ SMU, только программная ===",
+           "' Аппаратная защита в ВЧ-тракте невозможна (любой элемент на 1 МГц искажает измерение",
+           "' либо сложнее самого Е7-12). Единственный датчик DC-утечки — B2910BL: у Е7-12 защиты нет,",
+           "' di/dt при пробое DUT на 1 МГц пропускает огромный ток через мосты и губит прибор.",
+           "' Поэтому ограничение тока предусмотрено ЗАРАНЕЕ — программной политикой разворота."]
+    pr = cfg.protection
+    if pr is None or not pr.enabled:
+        out += ["' !!! ЗАЩИТА ВЫКЛЮЧЕНА (protection.enabled = false) — по решению оператора.", ""]
+        return out
+    d = pr.detector
+    out += [
+        "' Детектор (после КАЖДОГО шага, непрерывно): установившаяся утечка L_k = оценка хвоста апертур;",
+        f"'   причинное окно {d.windowSteps} шагов (только прошедшие измерения — будущее ждать нельзя);",
+        f"'   МНК-полином I(V) порядка {d.order} (пробой — НЕлинейный процесс: 2-я/3-я производная, не 1-я);",
+        f"'   срабатывание окна = a_{d.order} > {fmt_scpi(d.significance_k)}·σ(a_{d.order}) (σ — стандартная ошибка из остатков МНК:",
+        "'   самонормировка под шум — аналитический порог под каждый DUT не нужен); линейная утечка a₂≈0 — не срабатывает;",
+        f"'   подтверждение {d.confirmWindows} окнами подряд — устойчивость к случайным шумам.",
+        "' СРАБОТОВАНИЕ → ОДНОКРАТНЫЙ РАЗВОРОТ РАМПЫ, НЕ БЛОКИРОВКА: блокировка либо сорвёт измерение",
+        "' без результата, либо оставит DUT под опасным смещением (SMU держит последнюю точку).",
+        "' Разворот немедленно возвращает смещение и сохраняет результат: прямая ветвь до точки",
+        "' разворота + обратная от неё. Вердикт «DUT повреждён» — когда окно ушло ЗА область",
+        "' пробоя (ниже самой ранней точки срабатывания прямого хода на ширину окна), а производная",
+        "' не успокаивается и там: ускоренный возврат уровнями БЕЗ измерений (управляемое",
+        "' завершение, не блокировка).",
+        "' σ(a_p) — из остатков МНК ПЛЮС аналитический этаж от неопределённости оценки утечки u(L_k):",
+        "' при малом числе степеней свободы остаточная оценка случайно занижается и даёт ложные",
+        "' срабатывания на шуме; этаж это исключает.",
+        "' ВЧ-измерения (ЗАП Е7-12) продолжаются на плато обратной ветви; при вердикте — прекращаются.",
+        "",
+    ]
+    return out
+
+
+def _guard_comment(plan: RampPlan, v_prev: float, v_next: float) -> str:
+    """Пометка защитного шага в комментариях скрипта."""
+    mid = (v_prev + v_next) / 2
+    outside = mid < plan.reportedLow_V - 1e-9 or mid > plan.reportedHigh_V + 1e-9
+    if not outside:
+        return ""
+    return (f"  ' [ЗАЩИТНЫЙ ШАГ — вне отчётного участка {fmt_scpi(plan.reportedLow_V)}…"
+            f"{fmt_scpi(plan.reportedHigh_V)} В; в журнал с isGuard]")
 
 @dataclass
 class ScpiCommandDoc:
@@ -2625,10 +3502,15 @@ def _nplc_of(cfg: MeasurementConfig) -> Tuple[float, str]:
             f"апертура ≈ {aperture * 1e3:.4g} мс при {cfg.lineFreq_Hz:g} Гц")
 
 
-def _protocol_a(cfg: MeasurementConfig, direction: str) -> Tuple[List[str], List[ScpiCommandDoc]]:
-    """Протокол A — линейная развёртка (метод Куна на staircase sweep)."""
+def _protocol_a(cfg: MeasurementConfig, direction: str,
+                e712: Optional[E712Config] = None) -> Tuple[List[str], List[ScpiCommandDoc]]:
+    """Протокол A — линейная развёртка (метод Куна на staircase sweep).
+
+    Развёртка — ФИЗИЧЕСКАЯ рампа с выносом guardSteps шагов за отчётный
+    участок: точки за границами [V_нач, V_кон] — ЗАЩИТНЫЕ (isGuard)."""
     nplc, nplc_note = _nplc_of(cfg)
-    n_points = max(2, round(abs(cfg.vEnd_V - cfg.vStart_V) / cfg.vStep_V) + 1)
+    plan, points = _ramp_context(cfg, direction, e712)
+    n_points = len(points)
     rev = direction == "reverse"
     lines: List[str] = []
 
@@ -2642,31 +3524,43 @@ def _protocol_a(cfg: MeasurementConfig, direction: str) -> Tuple[List[str], List
     else:
         lines.append(f":SENS:CURR:RANG {fmt_scpi(cfg.iRange_A)}  ' фиксированный диапазон")
     lines.append(f":SENS:CURR:NPLC {fmt_scpi(nplc)}  ' {nplc_note}")
-    lines += ["", "' --- Источник напряжения: линейная развёртка",
+    lines.append("")
+    lines += _ramp_header_lines(plan)
+    lines += ["' --- Источник напряжения: линейная развёртка (физическая рампа с выносом)",
               ":SOUR:FUNC:MODE VOLT",
               ":SOUR:VOLT:MODE SWE"]
     if rev:
-        lines += [f":SOUR:VOLT:STAR {fmt_scpi(cfg.vEnd_V)}",
-                  f":SOUR:VOLT:STOP {fmt_scpi(cfg.vStart_V)}",
-                  ":SOUR:SWE:DIR DOWN  ' обратный ход"]
+        lines += [f":SOUR:VOLT:STAR {fmt_scpi(points[-1])}",
+                  f":SOUR:VOLT:STOP {fmt_scpi(points[0])}",
+                  ":SOUR:SWE:DIR DOWN  ' обратный ход (от физического конца к началу)"]
     else:
-        lines += [f":SOUR:VOLT:STAR {fmt_scpi(cfg.vStart_V)}",
-                  f":SOUR:VOLT:STOP {fmt_scpi(cfg.vEnd_V)}",
-                  ":SOUR:SWE:DIR UP"]
-    lines += [f":SOUR:VOLT:STEP {fmt_scpi(cfg.vStep_V)}",
+        lines += [f":SOUR:VOLT:STAR {fmt_scpi(points[0])}",
+                  f":SOUR:VOLT:STOP {fmt_scpi(points[-1])}",
+                  ":SOUR:SWE:DIR UP  ' прямой ход (от физического начала к концу)"]
+    lines += [f":SOUR:VOLT:STEP {fmt_scpi(plan.vStepUsed_V)}  ' ΔV "
+               + ("(производный: скорость × период)" if plan.mode == "rate" else "(задан)"),
+              f":SOUR:VOLT:POIN {n_points}  ' точек: отчётные + защитные "
+              f"(вынос {plan.guardSteps} шагов с каждой стороны)",
               ":SOUR:SWE:SPAC LIN  ' линейный шаг",
               ":SOUR:SWE:RANG FIX  ' диапазон источника не менять на развёртке",
               "",
               "' --- Триггерная модель: таймер, период точки = период ступени",
               ":TRIG:SOUR TIM",
-              f":TRIG:TIM {fmt_scpi(cfg.trigInterval_s)}  ' T; скорость развёртки r = ΔV/T = {cfg.vStep_V / cfg.trigInterval_s:.4g} В/с",
+              f":TRIG:TIM {fmt_scpi(cfg.trigInterval_s)}  ' T; скорость развёртки "
+              f"r = ΔV/T = {fmt_scpi(plan.achievedRate_V_per_s)} В/с",
               f":TRIG:COUN {n_points}  ' точек развёртки",
               f":TRIG:TRAN:DEL {fmt_scpi(cfg.tranDelay_s)}",
+              ""]
+    lines += _protection_header_lines(cfg)
+    lines += ["' ВНИМАНИЕ: аппаратная развёртка SWE необратима посреди — защита-разворот требует",
+              "' пошагового управления (протокол B); для протокола A решение принимается по :FETC",
+              "' после развёртки. Совмещённый опыт QS+HF (Е7-12) требует протокол B (METHOD §3).",
               "",
               ":OUTP ON",
               ":INIT:IMM",
               "*WAI",
               ":FETC:ARR:CURR?  ' массив токов: C_i = |I_i/(ΔV/T)| (Кун на staircase)",
+              "' --> точки за границами [V_нач, V_кон] — ЗАЩИТНЫЕ: в отчёт не включать (isGuard в журнале §13)",
               ":OUTP OFF"]
 
     commands = [
@@ -2678,13 +3572,14 @@ def _protocol_a(cfg: MeasurementConfig, direction: str) -> Tuple[List[str], List
         ScpiCommandDoc(":SENS:CURR:NPLC <n>", "интегрирование: n периодов сети (апертура = n/lineFreq)"),
         ScpiCommandDoc(":SOUR:FUNC:MODE VOLT", "источник напряжения"),
         ScpiCommandDoc(":SOUR:VOLT:MODE SWE", "режим развёртки (staircase sweep)"),
-        ScpiCommandDoc(":SOUR:VOLT:STAR <В> / :STOP <В> / :STEP <В>", "границы и шаг развёртки"),
+        ScpiCommandDoc(":SOUR:VOLT:STAR <В> / :STOP <В> / :STEP <В> / :POIN <n>",
+                       "физическая рампа (с выносом) и шаг ΔV"),
         ScpiCommandDoc(":SOUR:SWE:DIR UP|DOWN", "направление (обратный ход)"),
         ScpiCommandDoc(":SOUR:SWE:SPAC LIN", "линейное распределение точек"),
         ScpiCommandDoc(":SOUR:SWE:RANG FIX", "диапазон источника фиксирован на развёртке"),
         ScpiCommandDoc(":TRIG:SOUR TIM", "источник триггера — таймер"),
         ScpiCommandDoc(":TRIG:TIM <с>", "интервал триггера (период ступени T)"),
-        ScpiCommandDoc(":TRIG:COUN <n>", "число точек развёртки"),
+        ScpiCommandDoc(":TRIG:COUN <n>", "число точек развёртки (отчётные + защитные)"),
         ScpiCommandDoc(":TRIG:TRAN:DEL <с>", "задержка изменения источника от триггера"),
         ScpiCommandDoc(":OUTP ON / :INIT:IMM / *WAI", "запуск и ожидание завершения"),
         ScpiCommandDoc(":FETC:ARR:CURR?", "чтение массива результатов"),
@@ -2692,18 +3587,16 @@ def _protocol_a(cfg: MeasurementConfig, direction: str) -> Tuple[List[str], List
     return lines, commands
 
 
-def _protocol_b(cfg: MeasurementConfig, direction: str) -> Tuple[List[str], List[ScpiCommandDoc]]:
+def _protocol_b(cfg: MeasurementConfig, direction: str,
+                e712: Optional[E712Config] = None) -> Tuple[List[str], List[ScpiCommandDoc]]:
     """Протокол B — зарядовый (апертурный) регламент §7.2:
-    :SOUR:VOLT:TRIG + :FETC:ARR."""
+    :SOUR:VOLT:TRIG + :FETC:ARR. Рампа — физическая, с выносом guardSteps
+    шагов за отчётный участок; после каждого шага — детектор защиты."""
     nplc, nplc_note = _nplc_of(cfg)
+    plan, seq = _ramp_context(cfg, direction, e712)
+    n_steps = len(seq) - 1
     rev = direction == "reverse"
     lines: List[str] = []
-
-    n_steps = max(1, round(abs(cfg.vEnd_V - cfg.vStart_V) / cfg.vStep_V))
-    points: List[float] = []
-    for i in range(n_steps + 1):
-        points.append(cfg.vEnd_V if i == n_steps else cfg.vStart_V + i * cfg.vStep_V)
-    seq = list(reversed(points)) if rev else points
 
     lines += ["*RST", "*CLS", ":OUTP OFF", ""]
     lines += ["' --- Измерение тока",
@@ -2716,39 +3609,77 @@ def _protocol_b(cfg: MeasurementConfig, direction: str) -> Tuple[List[str], List
         lines.append(f":SENS:CURR:RANG {fmt_scpi(cfg.iRange_A)}")
     lines += [f":SENS:CURR:NPLC {fmt_scpi(nplc)}  ' {nplc_note}",
               ":SYST:TIME:TIM:COUN:RES:AUTO ON  ' разрешение таймера (Programming Guide)",
-              "",
-              "' --- Источник: фиксированный уровень, изменение по триггеру",
+              ""]
+    lines += _ramp_header_lines(plan)
+    lines += _protection_header_lines(cfg)
+    lines += ["' --- Источник: фиксированный уровень, изменение по триггеру",
               ":SOUR:FUNC:MODE VOLT",
               ":SOUR:VOLT:MODE FIX",
-              "",
-              f"' === Подготовка §7.1: начальный bias {fmt_scpi(cfg.preBias_V)} В, "
+              ""]
+
+    # Подготовка §7.1: начальный bias — физическое начало рампы (с выносом)
+    lines += [f"' === Подготовка §7.1: preBias {fmt_scpi(cfg.preBias_V)} В → "
+              f"физическое начало рампы {fmt_scpi(seq[0])} В (вынос), "
               f"выдержка {fmt_scpi(cfg.preBiasDuration_s)} с ===",
               ":OUTP ON",
               f":SOUR:VOLT {fmt_scpi(cfg.preBias_V)}",
-              f"' ... выдержка до критерия установления (|dI/dt| ≤ {fmt_scpi(cfg.settleDIdt_A_s)} А/с) ...",
+              "' ... выдержка до критерия установления (|dI/dt| ≤ заданного) ...",
+              f":SOUR:VOLT {fmt_scpi(seq[0])}  ' физическое начало рампы "
+              "(защитные шаги ниже — часть окна СС)",
+              f"' ... выдержка {fmt_scpi(cfg.preBiasDuration_s)} с ...",
               ""]
+
+    # Защита: после каждого шага — детектор (комментарии-инструкция управляющей программе)
+    pr = cfg.protection
+    detector_on = pr is not None and pr.enabled
+
+    def after_step_comment(k: int) -> List[str]:
+        if not detector_on:
+            return []
+        d = pr.detector
+        return [
+            f"' --> ЗАЩИТА: окно {d.windowSteps} шагов: МНК I(V) порядка {d.order} "
+            "по последним шагам (включая защитные);",
+            f"'     срабатывание a_{d.order} > {fmt_scpi(d.significance_k)}·σ(a_{d.order}); "
+            f"подтверждение {d.confirmWindows} подряд → РАЗВОРОТ:",
+            f"'     продолжить с уровня {fmt_scpi(seq[k + 1])} В ОБРАТНО "
+            f"(шагами {fmt_scpi(plan.vStepUsed_V)} В) до "
+            f"{fmt_scpi(plan.physicalHigh_V if rev else plan.physicalLow_V)} В;",
+            "'     разворот ОДНОКРАТНЫЙ; повторное подтверждение на обратном ходу после grace → DUT повреждён:",
+            "'     ускоренный возврат уровнями БЕЗ измерений (:SOUR:VOLT на уровень и :OUTP OFF).",
+        ]
 
     def emit_step(k: int) -> None:
         v_prev = seq[k]
         v_next = seq[k + 1]
+        gc = _guard_comment(plan, v_prev, v_next)
         lines.append(f"' === Шаг {k + 1}/{n_steps}: {fmt_scpi(v_prev)} В → {fmt_scpi(v_next)} В ===")
+        if gc:
+            lines.append(gc)
         lines.append(f":SOUR:VOLT {fmt_scpi(v_prev)}  ' зафиксировать V_prev (наследуется от предыдущего шага)")
         lines.append(f":SOUR:VOLT:TRIG {fmt_scpi(v_next)}  ' уровень V_next — выводится по триггеру")
         lines.append(":TRIG:SOUR TIM")
-        lines.append(f":TRIG:TIM {fmt_scpi(cfg.trigInterval_s)}  ' период апертур (период таймера ≠ апертура, §6)")
+        lines.append(f":TRIG:TIM {fmt_scpi(cfg.trigInterval_s)}  ' период апертур "
+                     "(период таймера ≠ апертура, §6)"
+                     + (f"; + выдержка плато {fmt_scpi(plan.extraDwell_s)} с (режим «шаг и скорость»)"
+                        if plan.extraDwell_s > 0 else ""))
         lines.append(f":TRIG:COUN {cfg.trigCount}  ' апертур на шаг")
         lines.append(f":TRIG:TRAN:DEL {fmt_scpi(cfg.tranDelay_s)}  ' задержка источника")
         lines.append(f":TRIG:ACQ:DEL {fmt_scpi(cfg.acqDelay_s)}  ' задержка первой апертуры")
         lines.append(":INIT:IMM")
         lines.append("*WAI")
-        lines.append(":FETC:ARR:CURR?  ' средние токи апертур → строки журнала §13")
+        lines.append(":FETC:ARR:CURR?  ' средние токи апертур → строки журнала §13; хвост → утечка L_k")
+        lines.extend(after_step_comment(k))
         lines.append("")
 
     max_emit = 8
     for k in range(n_steps):
         if k >= max_emit:
-            lines.append(f"' === Шаги {max_emit + 1}…{n_steps}: повторить блок для каждого перехода ===")
-            lines.append("' === (V_prev наследуется от предыдущего шага; триггерная модель неизменна) ===")
+            lines.append(f"' === Шаги {max_emit + 1}…{n_steps}: повторить блок для каждого перехода "
+                         f"(включая ЗАЩИТНЫЕ за границами {fmt_scpi(plan.reportedLow_V)}…"
+                         f"{fmt_scpi(plan.reportedHigh_V)} В) ===")
+            lines.append("' === (V_prev наследуется от предыдущего шага; триггерная модель неизменна; "
+                         "защита — после каждого шага) ===")
             break
         emit_step(k)
 
@@ -2764,7 +3695,7 @@ def _protocol_b(cfg: MeasurementConfig, direction: str) -> Tuple[List[str], List
         ScpiCommandDoc(":SOUR:VOLT:TRIG <В>", "уровень по триггеру — синхронизация перехода с измерением"),
         ScpiCommandDoc(":TRIG:ACQ:DEL <с>", "задержка измерения от триггера (граница первого окна a_1)"),
         ScpiCommandDoc(":INIT:IMM", "запуск триггерной последовательности шага"),
-        ScpiCommandDoc(":FETC:ARR:CURR?", "чтение N средних токов апертур шага"),
+        ScpiCommandDoc(":FETC:ARR:CURR?", "чтение N средних токов апертур шага (хвост → L_k детектора защиты)"),
     ]
     return lines, commands
 
@@ -2774,26 +3705,36 @@ SCPI_NOTES = [
     "Autozero и измерительные фильтры задаются по SCPI Command Reference — их синтаксис в Programming Guide не приведён (в паспорте программы §5 они фиксируются отдельными полями).",
     "*WAI блокирует выполнение до завершения; время ответа VISA не является временем физического перехода (§6).",
     "Период таймера (:TRIG:TIM) не равен апертуре; фактические границы окон [a_j, b_j] фиксируются в журнале §13.",
+    "Рампа физически шире отчётного участка на guardSteps шагов с каждой стороны: скользящее среднее и скорость "
+    "на границах полны; защитные шаги идут в журнал с isGuard и в отчёт не включаются.",
+    "Защита Е7-12 — программная, только по данным SMU: детектор нелинейности I(V) (МНК по причинному окну, "
+    "значимость a_p > k·σ(a_p), подтверждение) → однократный разворот рампы; на обратном ходу без успокоения — "
+    "вердикт «DUT повреждён» и ускоренный возврат уровнями без измерений.",
     "Команды сверены с B2900B/BL Series Programming Guide, Edition 1 и quasi_static_cv_B2910BL.md (документы в docs/foundation/).",
-    "До DUT выполнить опыт на известных C и RC (§6) — вкладка «Верификация».",
+    "До DUT выполнить опыт на известных C и RC (§6) — раздел «Верификация».",
     "Малые токи (фемтофарады): User's Guide «Performing Low Current Measurements» — по умолчанию диапазоны 10 нА и 100 нА НЕ используются; задайте FIXED 10 нА (:SENS:CURR:RANG 1E-8) или AUTO с явно заданным минимумом.",
 ]
 
 
 def generate_scpi(cfg: MeasurementConfig, protocol: Optional[str] = None,
                   direction: str = "forward",
-                  include_reverse: bool = False) -> Tuple[str, List[ScpiCommandDoc], List[str]]:
-    """Полный SCPI-скрипт с комментариями + справочник команд + предупреждения."""
+                  include_reverse: bool = False,
+                  e712: Optional[E712Config] = None) -> Tuple[str, List[ScpiCommandDoc], List[str]]:
+    """Полный SCPI-скрипт с комментариями + справочник команд + предупреждения.
+
+    e712 — паспорт Е7-12 (если ВЧ опция включена): задаёт выдержку плато ВЧ,
+    которая увеличивает период шага рампы (расписание)."""
     proto = protocol or cfg.protocol
     gen = _protocol_a if proto == "kuhn_staircase" else _protocol_b
-    lines, commands = gen(cfg, direction)
+    lines, commands = gen(cfg, direction, e712)
 
     if include_reverse:
         rev_dir = "reverse" if direction == "forward" else "forward"
-        rev_lines, _rev_cmds = gen(cfg, rev_dir)
+        rev_lines, _rev_cmds = gen(cfg, rev_dir, e712)
         lines += ["",
                   "' ============================================================",
                   "' === ОБРАТНЫЙ ХОД (§7.3: с документированной историей на развороте) ===",
+                  "' === Если защита уже развернула рампу — обратный ход НАЧИНАЕТСЯ от точки разворота ===",
                   "' ============================================================"]
         lines += rev_lines
 
@@ -2803,9 +3744,9 @@ def generate_scpi(cfg: MeasurementConfig, protocol: Optional[str] = None,
 # ============================== Журнал данных §13 (порт csv.ts) ==============================
 
 HEADER_METHODOLOGY = ("run,direction,step,v_before_V,v_after_V,a_s,b_s,"
-                      "i_avg_A,i_background_A,u_i_A,pre_settled,status")
+                      "i_avg_A,i_background_A,u_i_A,pre_settled,status,is_guard")
 HEADER_QSCV_FINAL = ("run,direction,step,v_before_V,v_after_V,a_s,b_s,"
-                     "i_A,u_i_A,leak_A,u_leak_ind_A,u_dt_s,pre_settled")
+                     "i_A,u_i_A,leak_A,u_leak_ind_A,u_dt_s,pre_settled,is_guard")
 
 
 def _num(x: float) -> str:
@@ -2824,9 +3765,10 @@ def _csv_escape(s: str) -> str:
 HEADER_QSCV_FINAL_HF = (HEADER_QSCV_FINAL +
     ",vsource_before_V,vsource_after_V,ibias_before_A,ibias_after_A")
 HEADER_HF = ("run,direction,step,start_s,end_s,plateau_start_s,plateau_end_s,"
-             "frequency_Hz,g_S,b_S,vac_rms_V,vdc_V")
+             "frequency_Hz,g_S,b_S,vac_rms_V,vdc_V,is_guard")
 HEADER_JOINT = ("run,direction,step,v_before_dut_V,v_after_dut_V,vdc_V,dc_diff_V,"
-                "c_sec_F,u_c_F,c_p_hf_F,g_S,b_S,plateau_ok,pre_settled,flags")
+                "c_sec_F,u_c_F,c_p_hf_F,g_S,b_S,plateau_ok,pre_settled,is_guard,"
+                "leak_A,det_t_stat,det_tripped,flags")
 
 
 def journal_csv(run: RunResult, fmt: str = "methodology") -> str:
@@ -2856,6 +3798,7 @@ def journal_csv(run: RunResult, fmt: str = "methodology") -> str:
                     _num(ap.i_avg_A), _num(ap.i_background_A), _num(ap.u_i_A),
                     "true" if step.preSettled else "false",
                     _csv_escape(status),
+                    "true" if step.isGuard else "false",
                 ]))
             else:
                 cells = [
@@ -2865,6 +3808,7 @@ def journal_csv(run: RunResult, fmt: str = "methodology") -> str:
                     _num(ap.i_avg_A), _num(ap.u_i_A),
                     _num(ap.i_background_A), _num(0), _num(0),
                     "true" if step.preSettled else "false",
+                    "true" if step.isGuard else "false",
                 ]
                 if fmt == "qscv_final_hf":
                     # --derive-voltage (METHOD §11): исходные данные концов шага
@@ -2897,6 +3841,7 @@ def hf_csv(run: RunResult) -> str:
                 _num(r.plateauStart_s), _num(r.plateauEnd_s),
                 _num(r.frequency_Hz), _num(r.g_S), _num(r.b_S),
                 _num(r.vacRms_V), _num(r.vdc_V),
+                "true" if step.isGuard else "false",
             ]))
     return "\n".join(rows) + "\n"
 
@@ -2918,18 +3863,39 @@ def joint_csv(run: RunResult) -> str:
             _num(c_mean), _num(g_mean), _num(step.hf[0].b_S),
             "true" if all_inside else "false",
             "true" if step.preSettled else "false",
+            "true" if step.isGuard else "false",
+            _num(step.protection.iLeak_A) if step.protection is not None else "",
+            (_num(step.protection.tStat) if step.protection.tStat is not None else "")
+            if step.protection is not None else "",
+            "true" if (step.protection is not None and step.protection.tripped) else "false",
             _csv_escape(";".join(step.flags) if step.flags else "OK"),
         ]))
     return "\n".join(rows) + "\n"
 
 
 def journal_metadata(run: RunResult) -> str:
-    """Метаданные прогона (§13: «отдельно сохранить настройки»)."""
+    """Метаданные прогона (§13: «отдельно сохранить настройки»).
+
+    В разделе run — сводка рампы (rampInfo), защиты (protection: разворот,
+    вердикт, шаги) и метка reversal (ветвь начата защитой)."""
+    protection = None
+    if run.protection is not None:
+        protection = {
+            "enabled": run.protection.enabled,
+            "triggered": run.protection.triggered,
+            "triggerStep": run.protection.triggerStep,
+            "triggerV_V": run.protection.triggerV_V,
+            "damaged": run.protection.damaged,
+            "damagedStep": run.protection.damagedStep,
+        }
     payload = {
         "run": {
             "id": run.id, "label": run.label, "direction": run.direction,
             "cycle": run.cycle, "protocol": run.protocol, "createdAt": run.createdAt,
             "stopped": run.stopped, "stopReason": run.stopReason,
+            "rampInfo": (run.rampInfo.__dict__ if run.rampInfo is not None else None),
+            "protection": protection,
+            "reversal": (run.reversal.__dict__ if run.reversal is not None else None),
         },
         "config": _config_to_dict(run.config),
         "dut": _dut_to_dict(run.dut),
@@ -2945,11 +3911,16 @@ def journal_metadata(run: RunResult) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def _config_to_dict(cfg: MeasurementConfig) -> Dict:
+def _config_to_dict(cfg) -> Dict:
     d = {}
     for k in cfg.__dataclass_fields__:
         v = getattr(cfg, k)
-        d[k] = list(v) if isinstance(v, list) else v
+        if isinstance(v, list):
+            d[k] = list(v)
+        elif hasattr(v, "__dataclass_fields__"):
+            d[k] = _config_to_dict(v)  # вложенные паспорта: ramp, protection
+        else:
+            d[k] = v
     return d
 
 
@@ -2958,6 +3929,7 @@ def _dut_to_dict(dut: DutModel) -> Dict:
         "kind": dut.kind, "label": dut.label, "c0_F": dut.c0_F, "g_S": dut.g_S,
         "branches": [{"c_F": b.c_F, "tau_s": b.tau_s} for b in dut.branches],
         "cOx_F": dut.cOx_F, "cMin_F": dut.cMin_F, "vfb_V": dut.vfb_V, "width_V": dut.width_V,
+        "bdStart_V": dut.bdStart_V, "bdG_S": dut.bdG_S, "bdWidth_V": dut.bdWidth_V,
     }
 
 
@@ -3043,10 +4015,10 @@ def parse_acquisition_csv(text: str) -> Tuple[List[AcquisitionRow], List[str]]:
 
 def steps_csv(runs: List[RunResult]) -> str:
     """Итоговая таблица шагов всех прогонов (для экспорта)."""
-    header = ("run,direction,cycle,step,v_before_V,v_after_V,v_mid_V,dv_V,pre_settled,"
+    header = ("run,direction,cycle,step,v_before_V,v_after_V,v_mid_V,dv_V,pre_settled,is_guard,"
               "q_obs_C,u_q_C,q_gap_model_C,q_gap_bound_C,q_corrected_C,c_sec_F,u_c_F,"
               "tail_B_A,tail_S_A_s,tail_uB_A,tail_uS_A_s,tail_settled,usable_for_pair,"
-              "w_port_J,d_U_J,dissipated_J,energy_residual_J,flags")
+              "det_t_stat,det_tripped,w_port_J,d_U_J,dissipated_J,energy_residual_J,flags")
     rows = [header]
     for run in runs:
         for st in run.steps:
@@ -3054,10 +4026,14 @@ def steps_csv(runs: List[RunResult]) -> str:
                 _csv_escape(run.label), st.direction, str(run.cycle), str(st.step),
                 _num(st.vBefore_V), _num(st.vAfter_V), _num(st.vMid_V), _num(st.dv_V),
                 "true" if st.preSettled else "false",
+                "true" if st.isGuard else "false",
                 _num(st.qObs_C), _num(st.uQ_C), _num(st.qGapModel_C), _num(st.qGapBound_C),
                 _num(st.qCorrected_C), _num(st.cSec_F), _num(st.uC_F),
                 _num(st.tailB_A), _num(st.tailS_A_s), _num(st.tailUB_A), _num(st.tailUS_A_s),
                 "true" if st.tailOk else "false", "true" if st.usableForPair else "false",
+                (_num(st.protection.tStat) if st.protection is not None
+                 and st.protection.tStat is not None else ""),
+                "true" if (st.protection is not None and st.protection.tripped) else "false",
                 _num(st.wPort_J), _num(st.dU_J), _num(st.dissipated_J), _num(st.energyResidual_J),
                 _csv_escape(";".join(st.flags) if st.flags else "OK"),
             ]))
@@ -3443,19 +4419,25 @@ class HardwareRunner:
         v.write(":SOUR:FUNC:MODE VOLT")
         v.write(":SOUR:VOLT:MODE FIX" if cfg.protocol == "aperture_charge" else ":SOUR:VOLT:MODE SWE")
 
-    def _sweep_setup(self, direction: str) -> None:
+    def _sweep_setup(self, direction: str, from_v: float = None, to_v: float = None,
+                     v_step: float = None) -> None:
+        """Развёртка протокола A — ФИЗИЧЕСКАЯ рампа с выносом (v1.4.0):
+        границы [from_v, to_v] включают guardSteps шагов за отчётный участок."""
         cfg = self.cfg
         v = self.visa
         if cfg.protocol == "kuhn_staircase":
+            star = cfg.vStart_V if from_v is None else from_v
+            stop = cfg.vEnd_V if to_v is None else to_v
+            step = cfg.vStep_V if v_step is None else v_step
             if direction == "reverse":
-                v.write(f":SOUR:VOLT:STAR {fmt_scpi(cfg.vEnd_V)}")
-                v.write(f":SOUR:VOLT:STOP {fmt_scpi(cfg.vStart_V)}")
+                v.write(f":SOUR:VOLT:STAR {fmt_scpi(max(star, stop))}")
+                v.write(f":SOUR:VOLT:STOP {fmt_scpi(min(star, stop))}")
                 v.write(":SOUR:SWE:DIR DOWN")
             else:
-                v.write(f":SOUR:VOLT:STAR {fmt_scpi(cfg.vStart_V)}")
-                v.write(f":SOUR:VOLT:STOP {fmt_scpi(cfg.vEnd_V)}")
+                v.write(f":SOUR:VOLT:STAR {fmt_scpi(min(star, stop))}")
+                v.write(f":SOUR:VOLT:STOP {fmt_scpi(max(star, stop))}")
                 v.write(":SOUR:SWE:DIR UP")
-            v.write(f":SOUR:VOLT:STEP {fmt_scpi(cfg.vStep_V)}")
+            v.write(f":SOUR:VOLT:STEP {fmt_scpi(step)}")
             v.write(":SOUR:SWE:SPAC LIN")
             v.write(":SOUR:SWE:RANG FIX")
 
@@ -3509,9 +4491,18 @@ class HardwareRunner:
         n_win = len(win_a)
         is_proto_b = cfg.protocol == "aperture_charge"
         eff_tail_points = min(cfg.tailPoints, n_win)
-        n_steps = max(1, round(abs(cfg.vEnd_V - cfg.vStart_V) / cfg.vStep_V))
-        fwd_points = [cfg.vEnd_V if i == n_steps else cfg.vStart_V + i * cfg.vStep_V
-                      for i in range(n_steps + 1)]
+        # ---- Рампа с выносом (v1.4.0): период шага из расписания (без ВЧ) ----
+        schedule_period_s = (max(win_b[-1], cfg.tranDelay_s + cfg.tranTime_s) if is_proto_b
+                             else cfg.trigInterval_s)
+        ramp_plan = build_ramp_plan(cfg, schedule_period_s)
+        v_step = ramp_plan.vStepUsed_V
+        g_guard = ramp_plan.guardSteps
+        ramp_info = ramp_info_from_plan(ramp_plan)
+        t_fwd = 1 if cfg.vEnd_V >= cfg.vStart_V else -1
+        fwd_from = cfg.vStart_V - g_guard * v_step * t_fwd
+        fwd_to = cfg.vEnd_V + g_guard * v_step * t_fwd
+        fwd_points = branch_plateaus(fwd_from, fwd_to, v_step)
+        n_steps = len(fwd_points) - 1
 
         runs: List[RunResult] = []
         executed = 0
@@ -3544,6 +4535,7 @@ class HardwareRunner:
                     deadTime_s=cfg.trigInterval_s - aperture,
                 ),
                 createdAt=datetime.now().astimezone().isoformat(timespec="seconds"),
+                rampInfo=ramp_info,
             )
 
         try:
@@ -3556,6 +4548,15 @@ class HardwareRunner:
                 time.sleep(cfg.preBiasDuration_s)
                 if cfg.settleDIdt_A_s > 0:
                     prebias_confirmed = self._settle_check() <= cfg.settleDIdt_A_s
+
+            # Защита Е7-12 (v1.4.0): детектор пробоя по данным B2910BL.
+            # Срабатывание → немедленный однократный разворот (возврат к preBias):
+            # SMU держит последнюю запрограммированную точку — блокировка
+            # оставила бы DUT под опасным смещением.
+            hw_detector = (BreakthroughDetector(cfg.protection.detector)
+                           if cfg.protection is not None and cfg.protection.enabled else None)
+            hw_probes: List[BreakthroughProbe] = []
+            hw_reversal_done = False
 
             for cycle in range(1, cfg.cycles + 1):
                 if stop_reason or interrupted:
@@ -3573,7 +4574,12 @@ class HardwareRunner:
                             time.sleep(max(cfg.preBiasDuration_s, 0.1))
                     else:
                         # Протокол A: вся развёртка одним блоком — читаем до цикла шагов.
-                        self._sweep_setup(direction)
+                        # Развёртка — ФИЗИЧЕСКАЯ рампа с выносом (v1.4.0).
+                        rev_dir = direction == "reverse"
+                        self._sweep_setup(direction,
+                                          from_v=(fwd_to if rev_dir else fwd_from),
+                                          to_v=(fwd_from if rev_dir else fwd_to),
+                                          v_step=v_step)
                         n_points = n_steps + 1
                         self.visa.write(f":TRIG:TIM {fmt_scpi(cfg.trigInterval_s)}")
                         self.visa.write(f":TRIG:COUN {n_points}")
@@ -3697,7 +4703,11 @@ class HardwareRunner:
                         elif "COMPLIANCE_EXCEEDED" in step_flags:
                             stop = "COMPLIANCE"
                         else:
-                            if abs(analysis.tailB) > 10 * cfg.tailLimit_A and len(tail_b_history) >= 3:
+                            # Легаси-стоп «рост утечки» выключен при включённой
+                            # защите (v1.4.0): работает детектор-разворот.
+                            if (not (cfg.protection is not None and cfg.protection.enabled) and
+                                    abs(analysis.tailB) > 10 * cfg.tailLimit_A and
+                                    len(tail_b_history) >= 3):
                                 L = len(tail_b_history)
                                 if tail_b_history[L - 3] < tail_b_history[L - 2] < tail_b_history[L - 1]:
                                     stop = "BREAKDOWN_OR_LEAKAGE_GROWTH"
@@ -3707,19 +4717,66 @@ class HardwareRunner:
                         if run is None:
                             run = make_run(direction, cycle)
                             runs.append(run)
+
+                        # Защитный шаг рампы (v1.4.0): середина вне отчётного участка
+                        is_guard = (ramp_plan.guardSteps > 0 and
+                                    step_is_guard(v_prev, v_next,
+                                                  ramp_plan.reportedLow_V,
+                                                  ramp_plan.reportedHigh_V))
+                        if is_guard:
+                            step.isGuard = True
+                            if "RAMP_GUARD" not in step.flags:
+                                step.flags.append("RAMP_GUARD")
+
                         run.steps.append(step)
                         run.cvCurve.append(CvPoint(
                             vMid_V=step.vMid_V, cSec_F=step.cSec_F, uC_F=step.uC_F,
-                            cSecTrue_F=None, direction=direction, usable=step.usableForPair))
+                            cSecTrue_F=None, direction=direction,
+                            usable=step.usableForPair, isGuard=is_guard))
                         executed += 1
                         if progress is not None:
                             if not progress(f"{run.label}: шаг {k + 1}/{n_steps}"):
                                 interrupted = True
                                 stop = "USER_STOP"
+
+                        # ---- Защита Е7-12: детектор производной утечки (v1.4.0) ----
+                        if hw_detector is not None and not stop:
+                            if is_proto_b:
+                                i_leak = step.tailB_A
+                                u_leak = step.tailUB_A
+                            else:
+                                i_leak = (step.kuhn.iMeas_A if step.kuhn is not None
+                                          else (step.apertures[0].i_avg_A
+                                                if step.apertures else 0.0))
+                                u_leak = step.apertures[0].u_i_A if step.apertures else 0.0
+                            probe = hw_detector.push(step.vMid_V, i_leak, u_leak)
+                            hw_probes.append(probe)
+                            step.protection = probe
+                            if probe.tripped and "PROTECTION_WINDOW_TRIPPED" not in step.flags:
+                                step.flags.append("PROTECTION_WINDOW_TRIPPED")
+                            if hw_detector.confirmed and not hw_reversal_done:
+                                # ОДНОКРАТНЫЙ РАЗВОРОТ РАМПЫ: немедленный возврат
+                                # смещения к preBias (SMU держит последнюю точку —
+                                # блокировка недопустима), измерение завершено.
+                                hw_reversal_done = True
+                                run.stopped = True
+                                run.stopReason = "PROTECTION_REVERSAL"
+                                if "PROTECTION_REVERSED" not in run.steps[-1].flags:
+                                    run.steps[-1].flags.append("PROTECTION_REVERSED")
+                                run.protection = ProtectionSummary(
+                                    enabled=True, triggered=True, triggerStep=k,
+                                    triggerV_V=v_next, damaged=False, damagedStep=None,
+                                    probeLog=hw_probes[:])
+                                stop_reason = "PROTECTION_REVERSAL"
                         if stop:
                             stop_reason = stop
                             run.stopped = True
                             run.stopReason = stop
+                    if run is not None and run.protection is None and hw_detector is not None:
+                        run.protection = ProtectionSummary(
+                            enabled=True, triggered=False, triggerStep=None,
+                            triggerV_V=None, damaged=False, damagedStep=None,
+                            probeLog=hw_probes[:])
             # Площадь петли (§10) — по наблюдаемым зарядам.
             by_cycle: Dict[int, List[RunResult]] = {}
             for r_ in runs:
@@ -3747,6 +4804,8 @@ class HardwareRunner:
             return runs
         finally:
             try:
+                # Безопасный возврат bias и выключение выхода — в т.ч. после
+                # разворота защиты (SMU держит последнюю запрограммированную точку).
                 self.visa.write(f":SOUR:VOLT {fmt_scpi(self.cfg.preBias_V)}")
                 self.visa.write(":OUTP OFF")
             except Exception:  # noqa: BLE001 — лучшее усилие при ошибке
@@ -4381,6 +5440,404 @@ class PlotCanvas:
                               fill="#18181B", font=FONT_SMALL)
 
 
+# ---------- Интерактивный график (порт InteractiveChart.tsx, v1.4.0) ----------
+
+ZOOM_IN = 0.8     # сжатие области при прокрутке вверх
+ZOOM_OUT = 1.25
+ZOOM_MIN_SPAN = 1e-12
+
+
+class InteractivePlotCanvas(PlotCanvas):
+    """Интерактивный график: перекрестие-отсчёт, зум колесом с привязкой к
+    точке у курсора, панорама перетаскиванием, сброс двойным щелчком,
+    переключение осей лин/лог (порт InteractiveChart.tsx).
+
+    Дополнительно к PlotCanvas: вертикальные линии-метки (add_vline) —
+    например, точка разворота защиты.
+    """
+
+    def __init__(self, master, x_label: str = "", y_label: str = "", title: str = "",
+                 height: int = 260, min_width: int = 420,
+                 allow_x_log: bool = False, allow_y_log: bool = False,
+                 zoom_hint: str = ""):
+        import tkinter as tk
+        from tkinter import ttk
+        self.wrap = ttk.Frame(master)
+        # Панель инструментов: подсказка + переключатели шкал + сброс
+        bar = ttk.Frame(self.wrap)
+        bar.pack(fill="x")
+        self.hint_label = ttk.Label(
+            bar, text="колесо — зум · перетаскивание — панорама · двойной щелчок — сброс"
+                      + (f" · {zoom_hint}" if zoom_hint else ""),
+            foreground=COLOR_INFO, font=FONT_SMALL)
+        self.hint_label.pack(side="left")
+        btns = ttk.Frame(bar)
+        btns.pack(side="right")
+        self._allow_x_log = allow_x_log
+        self._allow_y_log = allow_y_log
+        if allow_x_log:
+            self._xscale_btn = ttk.Button(btns, text="X: лин", width=7,
+                                         command=self._toggle_x_log)
+            self._xscale_btn.pack(side="left", padx=2)
+        if allow_y_log:
+            self._yscale_btn = ttk.Button(btns, text="Y: лин", width=7,
+                                         command=self._toggle_y_log)
+            self._yscale_btn.pack(side="left", padx=2)
+        ttk.Button(btns, text="⤢ Сброс", width=8,
+                   command=self._reset_view).pack(side="left", padx=2)
+        super().__init__(self.wrap, x_label=x_label, y_label=y_label, title=title,
+                         height=height, min_width=min_width)
+        self.canvas.pack(fill="both", expand=True)
+        # Состояние вида: домен по X, шкалы, линии-метки, перекрестие.
+        self._xdom: Optional[Tuple[float, float]] = None   # текущий домен (None = данные)
+        self._xlog = False
+        self._ylog = False
+        self.vlines: List[Dict] = []
+        self._pan_ref = None
+        self._cross_items: List = []
+        self.canvas.bind("<Button-4>", lambda e: self._wheel(e, -1))
+        self.canvas.bind("<Button-5>", lambda e: self._wheel(e, +1))
+        # Win/mac: MouseWheel (delta); Linux — Button-4/5. "break" — документ
+        # не прокручивается при зуме графика.
+        self.canvas.bind("<MouseWheel>", lambda e: self._wheel(e, -1 if e.delta > 0 else +1))
+        self.canvas.bind("<Button-1>", self._pan_start)
+        self.canvas.bind("<B1-Motion>", self._pan_move)
+        self.canvas.bind("<ButtonRelease-1>", self._pan_end)
+        self.canvas.bind("<Double-Button-1>", lambda e: self._reset_view())
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<Leave>", lambda e: self._clear_cross())
+
+    # ------------------------------ API ------------------------------
+
+    def add_vline(self, x: float, color: str = COLOR_WARN, label: str = "") -> None:
+        """Вертикальная линия-метка (например, точка разворота защиты)."""
+        self.vlines.append(dict(x=x, color=color, label=label))
+
+    def clear(self) -> None:
+        self.series = []
+        self.vlines = []
+        self._xdom = None
+        self.render()
+
+    # ------------------------------ вид ------------------------------
+
+    def _data_bounds(self) -> Optional[Tuple[float, float]]:
+        xs = [x for s in self.series for x in s["xs"] if math.isfinite(x)]
+        if not xs:
+            return None
+        return min(xs), max(xs)
+
+    def _clamp_domain(self, dom: Tuple[float, float]) -> Tuple[float, float]:
+        b = self._data_bounds()
+        if b is None or not (b[1] - b[0] > 0):
+            return dom
+        b0, b1 = b
+        full = b1 - b0
+        lo, hi = dom
+        if hi - lo < ZOOM_MIN_SPAN * max(1.0, abs(full)):
+            mid = (lo + hi) / 2
+            lo, hi = mid - ZOOM_MIN_SPAN, mid + ZOOM_MIN_SPAN
+        if hi - lo > full:
+            return b0, b1
+        if lo < b0 - full:
+            lo = b0 - full
+        if hi > b1 + full:
+            hi = b1 + full
+        return lo, hi
+
+    def _wheel(self, event, sign: int) -> None:
+        """Зум колесом с привязкой к позиции курсора (порт InteractiveChart)."""
+        b = self._data_bounds()
+        if b is None:
+            return
+        dom = self._xdom if self._xdom is not None else b
+        lo, hi = dom
+        if hi <= lo:
+            return
+        w = max(1, self.canvas.winfo_width() - 76 - 18)  # без левой оси и правого поля
+        fx = min(1.0, max(0.0, (event.x - 76) / w))
+        span = hi - lo
+        anchor = lo + fx * span
+        factor = ZOOM_IN if sign < 0 else ZOOM_OUT
+        new_span = min(max(span * factor, ZOOM_MIN_SPAN), b[1] - b[0])
+        self._xdom = self._clamp_domain((anchor - fx * new_span, anchor + (1 - fx) * new_span))
+        self.render()
+        return "break"
+
+    def _pan_start(self, event) -> None:
+        self._pan_ref = (event.x, self._xdom or self._data_bounds())
+        self.canvas.configure(cursor="fleur")
+
+    def _pan_move(self, event) -> None:
+        if not self._pan_ref:
+            return
+        x0, dom = self._pan_ref
+        b = self._data_bounds()
+        if b is None or dom is None:
+            return
+        lo, hi = dom
+        if hi <= lo:
+            return
+        w = max(1, self.canvas.winfo_width() - 76 - 18)
+        shift = -(event.x - x0) / w * (hi - lo)
+        self._xdom = self._clamp_domain((lo + shift, hi + shift))
+        self.render()
+
+    def _pan_end(self, _event) -> None:
+        self._pan_ref = None
+        self.canvas.configure(cursor="")
+
+    def _reset_view(self) -> None:
+        self._xdom = None
+        self._xlog = False
+        self._ylog = False
+        self._update_scale_buttons()
+        self.render()
+
+    def _toggle_x_log(self) -> None:
+        self._xlog = not self._xlog
+        if self._xlog and self._xdom is not None and self._xdom[0] <= 0:
+            b = self._data_bounds()
+            lo = max(self._xdom[0], ZOOM_MIN_SPAN)
+            hi = self._xdom[1]
+            if b is not None and b[1] > 0:
+                hi = max(hi, b[1] * 1e-12 if b[1] > 0 else hi)
+            self._xdom = (lo, hi)
+        self._update_scale_buttons()
+        self.render()
+
+    def _toggle_y_log(self) -> None:
+        self._ylog = not self._ylog
+        self._update_scale_buttons()
+        self.render()
+
+    def _update_scale_buttons(self) -> None:
+        if self._allow_x_log:
+            self._xscale_btn.configure(text="X: лог" if self._xlog else "X: лин")
+        if self._allow_y_log:
+            self._yscale_btn.configure(text="Y: лог" if self._ylog else "Y: лин")
+
+    # ------------------------------ перекрестие ------------------------------
+
+    def _clear_cross(self) -> None:
+        for it in self._cross_items:
+            self.canvas.delete(it)
+        self._cross_items = []
+
+    def _on_motion(self, event) -> None:
+        if self._pan_ref:
+            return
+        if event.x < 76 or event.x > self.canvas.winfo_width() - 18:
+            self._clear_cross()
+            return
+        best = None  # (пикс. расстояние, x, y, серия)
+        for s in self.series:
+            for x, y in zip(s["xs"], s["ys"]):
+                if not (math.isfinite(x) and math.isfinite(y)):
+                    continue
+                px = self._px_x(x)
+                py = self._px_y(y)
+                if px is None or py is None:
+                    continue
+                d = abs(px - event.x) + abs(py - event.y)
+                if best is None or d < best[0]:
+                    best = (d, x, y, s)
+        self._clear_cross()
+        if best is None or best[0] > 60:
+            return
+        _, x, y, s = best
+        c = self.canvas
+        py = self._px_y(y)
+        vline = c.create_line(event.x, 12, event.x, max(60, c.winfo_height() - 40),
+                              fill="#A1A1AA", dash=(3, 3))
+        label = (f"x = {format_eng(x, '')}  y = {format_eng(y, '')}"
+                 if not s.get("unit_y") else
+                 f"x = {format_eng(x, '')}  y = {format_eng(y, s['unit_y'])}")
+        txt = c.create_text(event.x + 6, 18, text=label, anchor="nw",
+                            fill="#18181B", font=FONT_MONO)
+        self._cross_items = [vline, txt]
+
+    # Кэш масштабных функций рендера (для перекрестия).
+    def _px_x(self, x: float):
+        sc = getattr(self, "_last_x_scale", None)
+        return sc(x) if sc else None
+
+    def _px_y(self, y: float):
+        sc = getattr(self, "_last_y_scale", None)
+        return sc(y) if sc else None
+
+    # ------------------------------ рендер ------------------------------
+
+    def render(self) -> None:
+        c = self.canvas
+        c.delete("all")
+        w = max(c.winfo_width(), self.min_width)
+        h = max(c.winfo_height(), 120)
+        left, right, top, bottom = 76, 18, 16, 42
+        plot_w = w - left - right
+        plot_h = h - top - bottom
+        self._cross_items = []
+        if plot_w < 40 or plot_h < 40 or not self.series:
+            c.create_text(w // 2, h // 2, text="нет данных", fill=COLOR_TRUE)
+            return
+
+        # Домен по X: текущий вид или полные данные; сброс при смене данных.
+        bounds = self._data_bounds()
+        if bounds is None:
+            c.create_text(w // 2, h // 2, text="нет данных", fill=COLOR_TRUE)
+            return
+        if self._xdom is None:
+            xmin, xmax = bounds
+        else:
+            xmin, xmax = self._xdom
+            if xmax - xmin <= 0:
+                xmin, xmax = bounds
+                self._xdom = None
+        # Лог-оси требуют положительных значений — неположительные отфильтрованы.
+        def x_ok(x: float) -> bool:
+            return math.isfinite(x) and (x > 0 if self._xlog else True)
+
+        def y_ok(y: float) -> bool:
+            return math.isfinite(y) and (y > 0 if self._ylog else True)
+
+        ys_all = [y for s in self.series for y in s["ys"] if y_ok(y)]
+        if not ys_all:
+            c.create_text(w // 2, h // 2,
+                          text="нет данных (лог-ось требует положительных значений)",
+                          fill=COLOR_TRUE)
+            return
+        if self._xlog:
+            xmin = max(xmin, ZOOM_MIN_SPAN)
+        ymin, ymax = min(ys_all), max(ys_all)
+        if xmin == xmax:
+            xmin -= 1.0
+            xmax += 1.0
+        if ymin == ymax:
+            pad = abs(ymin) * 0.1 + 1e-30
+            ymin -= pad
+            ymax += pad
+        else:
+            pad = (ymax - ymin) * 0.06
+            ymin -= pad
+            ymax += pad
+        for s in self.series:
+            if s["err"]:
+                for y, e in zip(s["ys"], s["err"]):
+                    if y_ok(y) and math.isfinite(e) and e > 0:
+                        ymin = min(ymin, y - e)
+                        ymax = max(ymax, y + e)
+        if self._ylog:
+            ymin = max(ymin, ZOOM_MIN_SPAN)
+
+        def px(x: float) -> float:
+            if self._xlog:
+                lx0, lx1 = math.log10(xmin), math.log10(xmax)
+                lx = math.log10(x) if x > 0 else lx0
+                return left + (lx - lx0) / (lx1 - lx0) * plot_w
+            return left + (x - xmin) / (xmax - xmin) * plot_w
+
+        def py(y: float) -> float:
+            if self._ylog:
+                ly0, ly1 = math.log10(ymin), math.log10(ymax)
+                ly = math.log10(y) if y > 0 else ly0
+                return top + (1 - (ly - ly0) / (ly1 - ly0)) * plot_h
+            return top + (1 - (y - ymin) / (ymax - ymin)) * plot_h
+
+        self._last_x_scale = px
+        self._last_y_scale = py
+
+        # Сетка и деления.
+        for i in range(6):
+            yy = top + plot_h * i / 5
+            if self._ylog:
+                val = 10 ** (math.log10(ymax) + (math.log10(ymin) - math.log10(ymax)) * i / 5)
+            else:
+                val = ymax - (ymax - ymin) * i / 5
+            c.create_line(left, yy, left + plot_w, yy, fill="#F4F4F5")
+            c.create_text(left - 6, yy, text=_tick_label(val), anchor="e",
+                          fill=COLOR_INFO, font=FONT_SMALL)
+        for i in range(6):
+            xx = left + plot_w * i / 5
+            if self._xlog:
+                val = 10 ** (math.log10(xmin) + (math.log10(xmax) - math.log10(xmin)) * i / 5)
+            else:
+                val = xmin + (xmax - xmin) * i / 5
+            c.create_line(xx, top, xx, top + plot_h, fill="#F4F4F5")
+            c.create_text(xx, top + plot_h + 8, text=_tick_label(val),
+                          fill=COLOR_INFO, font=FONT_SMALL)
+        c.create_rectangle(left, top, left + plot_w, top + plot_h, outline="#D4D4D8")
+        if not self._ylog and ymin < 0 < ymax:
+            c.create_line(left, py(0), left + plot_w, py(0), fill="#A1A1AA", dash=(2, 3))
+        if not self._xlog and xmin < 0 < xmax:
+            c.create_line(px(0), top, px(0), top + plot_h, fill="#A1A1AA", dash=(2, 3))
+        if self.title:
+            c.create_text(left + plot_w / 2, 8, text=self.title, fill="#18181B")
+        if self.x_label:
+            c.create_text(left + plot_w / 2, top + plot_h + 28, text=self.x_label,
+                          fill=COLOR_INFO)
+        if self.y_label:
+            c.create_text(12, top + plot_h / 2, text=self.y_label, fill=COLOR_INFO,
+                          angle=90)
+
+        # Линии-метки (разворот защиты и др.).
+        for vl in self.vlines:
+            if not (xmin <= vl["x"] <= xmax) and not (self._xdom is None):
+                continue
+            xpix = px(vl["x"])
+            c.create_line(xpix, top, xpix, top + plot_h, fill=vl["color"],
+                          dash=(5, 4), width=2)
+            if vl["label"]:
+                c.create_text(xpix - 6, top + 8, text=vl["label"], anchor="ne",
+                              fill=vl["color"], font=FONT_SMALL)
+
+        # Ряды данных.
+        for s in self.series:
+            xs, ys = s["xs"], s["ys"]
+            color, style = s["color"], s["style"]
+            pts = [(px(x), py(y)) for x, y in zip(xs, ys) if x_ok(x) and y_ok(y)]
+            if style == "bar":
+                n = len(pts)
+                bar_w = max(2.0, min(0.8 * plot_w / max(n - 1, 1), 26.0))
+                y0 = py(max(ymin, min(ymax, 0.0)))
+                for xpix, ypix in pts:
+                    c.create_rectangle(xpix - bar_w / 2, min(ypix, y0),
+                                       xpix + bar_w / 2, max(ypix, y0),
+                                       fill=color, outline=color)
+            elif style == "scatter":
+                r = 3
+                for xpix, ypix in pts:
+                    c.create_oval(xpix - r, ypix - r, xpix + r, ypix + r,
+                                  fill=color, outline=color)
+            else:
+                flat = [c_ for p in pts for c_ in p]
+                if len(flat) >= 4:
+                    c.create_line(*flat, fill=color, dash=s["dash"] or "", width=2)
+            if s["err"]:
+                for x, y, e in zip(xs, ys, s["err"]):
+                    if not (x_ok(x) and y_ok(y) and math.isfinite(e) and e > 0):
+                        continue
+                    xpix = px(x)
+                    c.create_line(xpix, py(y - e), xpix, py(y + e), fill=color)
+                    c.create_line(xpix - 2, py(y - e), xpix + 2, py(y - e), fill=color)
+                    c.create_line(xpix - 2, py(y + e), xpix + 2, py(y + e), fill=color)
+
+        # Легенда.
+        legends = [s for s in self.series if s["legend"]]
+        if legends:
+            lx = left + plot_w - 8
+            ly = top + 8
+            cwid = 30 + max(len(s["name"]) for s in legends) * 7
+            c.create_rectangle(lx - cwid, ly, lx, ly + 16 * len(legends) + 6,
+                               fill="#FFFFFF", outline="#D4D4D8")
+            for i, s in enumerate(legends):
+                yy = ly + 12 + 16 * i
+                c.create_line(lx - cwid + 8, yy, lx - cwid + 26, yy,
+                              fill=s["color"], width=2,
+                              dash=s["dash"] or "" if s["style"] == "line" else "")
+                c.create_text(lx - cwid + 30, yy, text=s["name"], anchor="w",
+                              fill="#18181B", font=FONT_SMALL)
+
+
 def _tick_label(v: float) -> str:
     if v == 0:
         return "0"
@@ -4535,7 +5992,7 @@ class EquipmentTab:
         from tkinter import ttk
         self.app = app
         self.state = app.state
-        outer = ttk.Frame(notebook, padding=10)
+        outer = ttk.Frame(getattr(notebook, "content", notebook), padding=10)
         notebook.add(outer, text=" Оборудование (§4) ")
         canvas_wrap = ttk.Frame(outer)
         canvas_wrap.pack(fill="both", expand=True)
@@ -4671,7 +6128,7 @@ class PassportTab:
         from tkinter import ttk
         self.app = app
         self.state = app.state
-        outer = ttk.Frame(notebook, padding=10)
+        outer = ttk.Frame(getattr(notebook, "content", notebook), padding=10)
         notebook.add(outer, text=" Паспорт программы (§5) ")
         self._master_ref = outer
         self.body = ttk.Frame(outer)
@@ -4840,10 +6297,91 @@ class PassportTab:
         self.dut_info.grid(row=1, column=0, sticky="w", pady=4)
         self._render_dut_info()
 
+        # ----- Рампа и защита Е7-12 (v1.4.0) -----
+        r_card = ttk.LabelFrame(parent, text="Рампа и защита Е7-12 — пробой DUT (v1.4.0)", padding=8)
+        r_card.grid(row=4, column=0, columnspan=2, sticky="nw", pady=6)
+        ttk.Label(r_card, text=(
+            "Рампа задаётся тремя числами (V_нач, V_кон, скорость); физическая рампа ШИРЕ "
+            "отчётного участка\nна guardSteps шагов с каждой стороны — скользящее среднее и "
+            "скорость на границах полны.\nЗащитные шаги измеряются, в журнал идут с isGuard, "
+            "в отчёт не входят. Защита Е7-12 — программная,\nтолько по данным SMU: детектор "
+            "нелинейности I(V) → ОДНОКРАТНЫЙ РАЗВОРОТ рампы, не блокировка."),
+            foreground=COLOR_INFO, justify="left").grid(row=0, column=0, columnspan=2,
+                                                        sticky="w")
+
+        def _set_ramp(name):
+            def setter(value: float) -> None:
+                setattr(cfg.ramp, name, value)
+                self._refresh_ramp_preview()
+                self.refresh_warnings()
+            return setter
+
+        def _ramp_mode_set(value: str) -> None:
+            cfg.ramp.mode = "rate" if "скорость — вход" in value else "step"
+            self._build_ramp_mode_rows()
+            self._refresh_ramp_preview()
+            self.refresh_warnings()
+
+        _bind_selector(r_card, 1, "Режим задания шага",
+                      ["rate (скорость — вход)", "step (шаг и скорость — входы)"],
+                      lambda: ("rate (скорость — вход)" if cfg.ramp.mode == "rate"
+                               else "step (шаг и скорость — входы)"),
+                      _ramp_mode_set, width=28)
+        self._ramp_rows_frame = ttk.Frame(r_card)
+        self._ramp_rows_frame.grid(row=2, column=0, columnspan=2, sticky="w")
+        _bind_cfg_field(self._ramp_rows_frame, 0, "Скорость рампы, В/с", "В/с",
+                        lambda: cfg.ramp.rate_V_per_s, _set_ramp("rate_V_per_s"))
+        _bind_cfg_field(self._ramp_rows_frame, 1, "Вынос guardSteps, шагов", "",
+                        lambda: float(cfg.ramp.guardSteps),
+                        lambda v: (setattr(cfg.ramp, "guardSteps", int(round(v))),
+                                   self._refresh_ramp_preview(), self.refresh_warnings()))
+        self._vstep_row_container = ttk.Frame(self._ramp_rows_frame)
+        self._vstep_row_container.grid(row=2, column=0, columnspan=2, sticky="w")
+        self._ramp_preview_label = ttk.Label(r_card, text="", foreground=COLOR_OK,
+                                             font=FONT_MONO, justify="left")
+        self._ramp_preview_label.grid(row=3, column=0, columnspan=2, sticky="w",
+                                      pady=(4, 0))
+
+        # Защита Е7-12: детектор (значимость a_p > k·σ(a_p), подтверждение)
+        prot = ttk.LabelFrame(r_card, text="Защита Е7-12 — разворот рампы, не блокировка",
+                              padding=6)
+        prot.grid(row=4, column=0, columnspan=2, sticky="we", pady=(6, 0))
+
+        def _set_prot_enabled(v: bool) -> None:
+            cfg.protection.enabled = v
+            self.refresh_warnings()
+
+        _bind_check(prot, "Защита включена (после КАЖДОГО шага: детектор производной утечки)",
+                    lambda: cfg.protection.enabled, _set_prot_enabled)
+
+        det_row = ttk.Frame(prot)
+        det_row.pack(anchor="w", pady=(4, 0))
+
+        def _set_det(name):
+            def setter(value: float) -> None:
+                setattr(cfg.protection.detector, name,
+                        int(round(value)) if name in ("order", "windowSteps", "confirmWindows")
+                        else value)
+                self.refresh_warnings()
+            return setter
+
+        _bind_cfg_field(det_row, 0, "Порядок произв. (2|3)", "", lambda: float(cfg.protection.detector.order), _set_det("order"))
+        _bind_cfg_field(det_row, 1, "Окно, шагов", "", lambda: float(cfg.protection.detector.windowSteps), _set_det("windowSteps"))
+        _bind_cfg_field(det_row, 2, "Порог k", "", lambda: cfg.protection.detector.significance_k, _set_det("significance_k"))
+        _bind_cfg_field(det_row, 3, "Подтверждение, окон", "", lambda: float(cfg.protection.detector.confirmWindows), _set_det("confirmWindows"))
+        ttk.Label(prot, text=(
+            "Пробой — НЕлинейный процесс: детектор на 2-й/3-й производной I(V) (кривизна), "
+            "причинное окно.\nСрабатывание = значимость a_p > k·σ(a_p) (σ — остатки МНК + этаж "
+            "от u(L_k)); линейная утечка a₂≈0 — не срабатывает.\nПодтверждение окнами подряд → "
+            "однократный разворот рампы; без успокоения на обратном ходу — вердикт «DUT повреждён»."),
+            foreground=COLOR_INFO, justify="left").pack(anchor="w")
+        self._build_ramp_mode_rows()
+        self._refresh_ramp_preview()
+
         # ----- Пресеты -----
         preset_card = ttk.LabelFrame(parent, text="Пресеты конфигурации "
                                                   "(текущие значения будут заменены)", padding=8)
-        preset_card.grid(row=4, column=0, columnspan=2, sticky="nw", pady=6)
+        preset_card.grid(row=5, column=0, columnspan=2, sticky="nw", pady=6)
         rowf = ttk.Frame(preset_card)
         rowf.pack(anchor="w")
         ttk.Button(rowf, text="Протокол B — демо qscv_final",
@@ -4857,6 +6395,62 @@ class PassportTab:
                        command=lambda k=key: self._preset_ff(k)).pack(side="left", padx=3)
 
     # ------------------------------ обработчики ------------------------------
+
+    # ------------------------------ рампа и защита (v1.4.0) ------------------------------
+
+    def _build_ramp_mode_rows(self) -> None:
+        """Поле шага vStep — только в режиме «step» (vStep и скорость — входы);
+        в режиме «rate» ΔV = скорость × период шага — производная величина."""
+        from tkinter import ttk
+        for w in self._vstep_row_container.winfo_children():
+            w.destroy()
+        cfg = self._cfg()
+        if cfg.ramp is None or cfg.ramp.mode != "step":
+            ttk.Label(self._vstep_row_container,
+                      text="ΔV = скорость × период шага — производная (режим «скорость — вход»)",
+                      foreground=COLOR_INFO).pack(anchor="w")
+            return
+
+        def setter(value: float) -> None:
+            cfg.vStep_V = value
+            self._refresh_ramp_preview()
+            self.refresh_warnings()
+
+        _bind_cfg_field(self._vstep_row_container, 0, "Шаг vStep, В", "В",
+                        lambda: cfg.vStep_V, setter)
+
+    def _refresh_ramp_preview(self) -> None:
+        """Живой предпросмотр плана рампы (build_ramp_plan): ΔV, фактическая
+        скорость, отчётный/физический участок, ограничение выноса ±200 В
+        (порт PassportForm v1.4.0)."""
+        if not hasattr(self, "_ramp_preview_label"):
+            return
+        cfg = self._cfg()
+        try:
+            _wa, wb = aperture_times(cfg)
+            sched = (max(wb[-1], cfg.tranDelay_s + cfg.tranTime_s)
+                     if cfg.protocol == "aperture_charge" else cfg.trigInterval_s)
+            plan = build_ramp_plan(cfg, sched)
+        except Exception as e:  # noqa: BLE001 — предпросмотр не должен падать
+            self._ramp_preview_label.configure(text=f"рампа: {e}", foreground=COLOR_FAIL)
+            return
+        lines = [
+            f"ΔV = {plan.vStepUsed_V:.4g} В · период шага {plan.stepPeriod_s:.4g} с · "
+            f"фактическая скорость {plan.achievedRate_V_per_s:.4g} В/с"
+            + ("" if plan.rateAchieved else "  ! НИЖЕ заданной (расписание длиннее)"),
+            f"отчётный участок [{plan.reportedLow_V:.4g} … {plan.reportedHigh_V:.4g}] В · "
+            f"вынос {plan.guardSteps} шагов → физическая рампа "
+            f"[{plan.physicalLow_V:.4g} … {plan.physicalHigh_V:.4g}] В",
+        ]
+        warn = not plan.rateAchieved
+        if plan.clippedLow or plan.clippedHigh:
+            warn = True
+            lines.append(
+                f"! вынос ограничен пределом системы ±{SYSTEM_V_LIMIT_V:g} В (METHOD §12) — "
+                f"окно СС на границе усечено "
+                f"({'снизу ' if plan.clippedLow else ''}{'сверху' if plan.clippedHigh else ''})")
+        self._ramp_preview_label.configure(
+            text="\n".join(lines), foreground=(COLOR_WARN if warn else COLOR_OK))
 
     def _dir_check(self, parent, text, value):
         import tkinter as tk
@@ -5016,7 +6610,7 @@ class FfTab:
         from tkinter import ttk
         self.app = app
         self.state = app.state
-        outer = ttk.Frame(notebook, padding=10)
+        outer = ttk.Frame(getattr(notebook, "content", notebook), padding=10)
         notebook.add(outer, text=" Фемтофарады ")
         self._outer = outer
 
@@ -5207,7 +6801,7 @@ class VerificationTab:
         from tkinter import ttk
         self.app = app
         self.state = app.state
-        outer = ttk.Frame(notebook, padding=10)
+        outer = ttk.Frame(getattr(notebook, "content", notebook), padding=10)
         notebook.add(outer, text=" Верификация (§6) ")
         top = ttk.Frame(outer)
         top.pack(fill="x")
@@ -5461,17 +7055,17 @@ class HfSection:
                                          values=[])
         self.run_selector.pack(side="left", padx=4)
         self.run_selector.bind("<<ComboboxSelected>>", lambda e: self._show_run())
-        self.plot = PlotCanvas(curves, x_label="V_DUT, В", y_label="C, Ф",
+        self.plot = InteractivePlotCanvas(curves, x_label="V_DUT, В", y_label="C, Ф",
                                height=230)
-        self.plot.frame.pack(fill="both", expand=True)
+        self.plot.wrap.pack(fill="both", expand=True)
         ttk.Label(curves, text=(
             "C_sec — секущая Q-V в середине интервала (V_mid); Cp — параллельный эквивалент "
             "на 1 МГц на плато (V_after). Разность кривых — не заряд ловушек без модели "
             "соответствующей физической задачи (§9). Gp — активная составляющая (1 МГц)."),
             foreground=COLOR_TRUE, wraplength=940, justify="left").pack(anchor="w")
-        self.gplot = PlotCanvas(curves, x_label="V_DUT, В", y_label="Gp, См",
+        self.gplot = InteractivePlotCanvas(curves, x_label="V_DUT, В", y_label="Gp, См",
                                 height=150)
-        self.gplot.frame.pack(fill="both", expand=True)
+        self.gplot.wrap.pack(fill="both", expand=True)
 
         # --- Совместные записи ---
         recs = ttk.LabelFrame(self.results_frame, text="Совместные записи QS+HF (§9): связь по "
@@ -5711,7 +7305,7 @@ class MeasurementTab:
         from tkinter import ttk
         self.app = app
         self.state = app.state
-        outer = ttk.Frame(notebook)
+        outer = ttk.Frame(getattr(notebook, "content", notebook))
         notebook.add(outer, text=" Измерение (§7) ")
         self.notebook = notebook
 
@@ -5738,7 +7332,9 @@ class MeasurementTab:
         inner.bind("<Configure>", _inner_configure)
         canvas.bind("<Configure>", _canvas_configure)
         inner.bind("<Enter>", lambda _e: inner.bind_all("<MouseWheel>", _mousewheel))
-        inner.bind("<Leave>", lambda _e: inner.unbind_all("<MouseWheel>"))
+        inner.bind("<Leave>", lambda _e: (inner.unbind_all("<MouseWheel>"),
+                                           getattr(app, "doc", None) is not None and
+                                           app.doc.install_wheel()))
         self.scroll_canvas = canvas
 
         # --- Режим и подключение ---
@@ -5892,7 +7488,6 @@ class MeasurementTab:
 
     def refresh(self) -> None:
         cfg = self.state.config
-        n_steps = max(1, round(abs(cfg.vEnd_V - cfg.vStart_V) / cfg.vStep_V))
         try:
             aperture = aperture_from_config(cfg)
             ap_text = format_seconds(aperture)
@@ -5900,13 +7495,33 @@ class MeasurementTab:
             ap_text = "?"
         proto = ("B — зарядовый (апертуры)" if cfg.protocol == "aperture_charge"
                  else "A — линейная развёртка (Кун)")
+        # Рампа с выносом (v1.4.0): живой предпросмотр плана — ΔV, скорость, границы
+        try:
+            _wa, wb = aperture_times(cfg)
+            sched = (max(wb[-1], cfg.tranDelay_s + cfg.tranTime_s)
+                     if cfg.protocol == "aperture_charge" else cfg.trigInterval_s)
+            plan = build_ramp_plan(cfg, sched)
+            ramp_text = (f"\nРампа: {'скорость — вход' if plan.mode == 'rate' else 'шаг и скорость — входы'} · "
+                         f"ΔV = {plan.vStepUsed_V:.4g} В · факт. скорость "
+                         f"{plan.achievedRate_V_per_s:.4g} В/с · вынос {plan.guardSteps} ш. → "
+                         f"[{plan.physicalLow_V:.4g} … {plan.physicalHigh_V:.4g}] В"
+                         + ("" if plan.rateAchieved else " · ! СКОРОСТЬ НИЖЕ заданной"))
+        except Exception:  # noqa: BLE001
+            ramp_text = "\nРампа: конфигурация некорректна"
+        prot = cfg.protection
+        prot_text = ""
+        if prot is not None and prot.enabled:
+            d = prot.detector
+            prot_text = (f"\nЗащита Е7-12: ВКЛ · детектор {d.order}-й производной, окно "
+                         f"{d.windowSteps} ш., k = {d.significance_k:g}, подтверждение "
+                         f"{d.confirmWindows} → однократный разворот рампы")
         self.summary_label.configure(text=(
-            f"Протокол: {proto} ·  {cfg.vStart_V:g} → {cfg.vEnd_V:g} В, шаг {cfg.vStep_V:g} В, "
-            f"переходов за развёртку: {n_steps}\n"
+            f"Протокол: {proto} ·  {cfg.vStart_V:g} → {cfg.vEnd_V:g} В\n"
             f"Направления: {' + '.join(cfg.directions)} · циклов: {cfg.cycles} · "
             f"апертур на шаг: {cfg.trigCount} · интервал {format_seconds(cfg.trigInterval_s)} · "
-            f"апертура {ap_text}\n"
-            f"Compliance {format_amps(cfg.iCompliance_A)} · диапазон "
+            f"апертура {ap_text}"
+            + ramp_text + prot_text +
+            f"\nCompliance {format_amps(cfg.iCompliance_A)} · диапазон "
             f"{'AUTO' if cfg.iRangeMode == 'auto' else format_amps(cfg.iRange_A)} · "
             f"DUT (симуляция): {self.state.current_dut().label}"))
         self.hf_section.refresh()
@@ -5947,6 +7562,7 @@ class MeasurementTab:
         self.run_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
         self.progress.configure(value=0)
+        self.app.set_busy(True)
         if mode == "hw" and not self.state.visa.connected:
             self.app.status("Сначала подключите прибор (вкладка «Измерение»)", "fail")
             self.run_button.configure(state="normal")
@@ -6019,11 +7635,26 @@ class MeasurementTab:
         n = len(self.all_steps)
         self.progress_label.configure(text=f"Готово: {n} шагов")
         self._progress_count = 0
-        stopped = [r for r in runs if r.stopped]
-        if stopped:
-            reason = stopped[-1].stopReason or "?"
+        self.app.set_busy(False)
+        # Остановки §7.3 — сбои; события защиты (разворот/вердикт) — НЕ сбои:
+        # показываем отдельно (порт MeasurementPanel v1.4.0).
+        protection_runs = [r for r in runs if r.stopReason in
+                           ("PROTECTION_REVERSAL", "PROTECTION_DUT_DAMAGED")]
+        failures = [r for r in runs if r.stopped and r not in protection_runs]
+        if failures:
+            reason = failures[-1].stopReason or "?"
             self.stop_label.configure(
                 text=f"⛔ Останов: {STOP_REASON_RU.get(reason, reason)} ({reason})")
+        elif protection_runs:
+            pr = protection_runs[-1]
+            if pr.stopReason == "PROTECTION_DUT_DAMAGED":
+                txt = (f"⚠ Вердикт защиты: DUT ПОВРЕЖДЁН (шаг {pr.protection.damagedStep}) — "
+                       "ускоренный возврат; производная утечки не успокоилась на обратном ходу")
+            else:
+                txt = (f"⚠ Защита: разворот рампы на "
+                       f"{pr.protection.triggerV_V:.4g} В (однократный) — измерение "
+                       "продолжено обратной ветвью")
+            self.stop_label.configure(text=txt)
         else:
             self.stop_label.configure(text="")
         # Воспроизведение.
@@ -6032,6 +7663,7 @@ class MeasurementTab:
         self.play_button.configure(state="normal" if n else "disabled")
         self._show_step(0)
         self.app.results_tab.refresh()
+        self.app.refresh_footer()
         # ВЧ опция (Е7-12): обновить совместные кривые и записи
         n_hf = sum(len(st.hf or []) for r in runs for st in r.steps)
         if n_hf:
@@ -6040,11 +7672,21 @@ class MeasurementTab:
                             f"прогонов {len(runs)}, HF-записей {n_hf}", "ok")
         else:
             self.app.status(f"Измерение завершено: {n} шагов, прогонов {len(runs)}", "ok")
+        if protection_runs:
+            pr = protection_runs[0]
+            if pr.protection is not None and pr.protection.damaged:
+                self.app.status("Защита Е7-12: вердикт «DUT повреждён» — производная не "
+                                "успокаивается на обратном ходу", "fail")
+            else:
+                self.app.status(f"Защита Е7-12: разворот рампы на "
+                                f"{pr.protection.triggerV_V:.4g} В — опыт не сорван "
+                                "(прямая ветвь до разворота + обратная от него)", "warn")
 
     def _finish_error(self, message: str) -> None:
         self.run_button.configure(state="normal")
         self.stop_button.configure(state="disabled")
         self.progress_label.configure(text="ошибка")
+        self.app.set_busy(False)
         self.app.status(f"Ошибка измерения: {message}", "fail")
 
     # ------------------------------ воспроизведение ------------------------------
@@ -6116,7 +7758,7 @@ class ResultsTab:
         from tkinter import ttk
         self.app = app
         self.state = app.state
-        outer = ttk.Frame(notebook, padding=10)
+        outer = ttk.Frame(getattr(notebook, "content", notebook), padding=10)
         notebook.add(outer, text=" Результаты (§8–12) ")
         self.outer = outer
 
@@ -6138,11 +7780,38 @@ class ResultsTab:
         ttk.Checkbutton(top, text="показывать непригодные шаги",
                         variable=self.show_unusable,
                         command=self._render_run).pack(side="left")
+        self.show_guard = tk.BooleanVar(value=True)
+        ttk.Checkbutton(top, text="защитные шаги рампы (isGuard)",
+                        variable=self.show_guard,
+                        command=self._render_run).pack(side="left")
 
-        self.cv_plot = PlotCanvas(outer, x_label="V середины шага, В",
-                                  y_label="C_sec, Ф", height=280,
-                                  title="Квазистатическая C–V (секущая ΔQ/ΔV)")
-        self.cv_plot.frame.pack(fill="x", pady=6)
+        # C–V кривая: интерактивный график (зум/панорама/лин-лог, порт InteractiveChart)
+        self.cv_plot = InteractivePlotCanvas(
+            outer, x_label="V середины шага, В", y_label="C_sec, Ф", height=280,
+            title="Квазистатическая C–V (секущая ΔQ/ΔV)", allow_y_log=True,
+            zoom_hint="красные точки — защитные шаги вне отчётного участка")
+        self.cv_plot.wrap.pack(fill="x", pady=6)
+
+        # --- Телеметрия защиты Е7-12 (детектор производной утечки, v1.4.0) ---
+        self.protection_card = ttk.LabelFrame(
+            outer, text="Защита Е7-12 — телеметрия детектора (v1.4.0)", padding=8)
+        self.protection_card.pack(fill="x", pady=(0, 6))
+        prot_top = ttk.Frame(self.protection_card)
+        prot_top.pack(fill="x")
+        self.protection_badges = ttk.Frame(prot_top)
+        self.protection_badges.pack(side="left")
+        self.protection_note = ttk.Label(
+            self.protection_card, foreground=COLOR_INFO, justify="left", wraplength=940,
+            text=("Установившаяся утечка L_k (оценка хвоста апертур) по шагам рампы; "
+                  "сработавшие окна детектора (a_p > k·σ(a_p)) отмечены красным; "
+                  "подтверждение подряд — однократный разворот рампы (не блокировка). "
+                  "Окно детектора — причинное: только прошедшие шаги."))
+        self.protection_note.pack(anchor="w", pady=(2, 0))
+        self.protection_plot = InteractivePlotCanvas(
+            self.protection_card, x_label="V середина шага, В", y_label="L_k, А",
+            height=200, title="Утечка L_k и срабатывания окон детектора",
+            allow_y_log=True)
+        self.protection_plot.wrap.pack(fill="x", pady=(4, 0))
 
         mid = ttk.Frame(outer)
         mid.pack(fill="x")
@@ -6151,6 +7820,7 @@ class ResultsTab:
         self.steps_table = DataTable(table_card, [
             ("step", "шаг", 40, "e"),
             ("dir", "ход", 70, "w"),
+            ("guard", "защ.", 44, "w"),
             ("vmid", "V серед.", 80, "e"),
             ("dv", "ΔV, В", 70, "e"),
             ("csec", "C_sec, Ф", 110, "e"),
@@ -6210,11 +7880,14 @@ class ResultsTab:
             self._render_run()
         else:
             self.cv_plot.clear()
+            self.protection_plot.clear()
             self.steps_table.clear()
             self.detail_label.configure(text="— прогонов нет —")
             self.fit_table.clear()
             self.energy_label.configure(text="—")
             for w in self.flags_frame.winfo_children():
+                w.destroy()
+            for w in self.protection_badges.winfo_children():
                 w.destroy()
 
     def _selected_run(self) -> Optional[RunResult]:
@@ -6232,13 +7905,24 @@ class ResultsTab:
         if run is None:
             return
         self.cv_plot.clear()
+        # Отчётные точки: прямой/обратный ход (непригодные — по флагу);
+        # защитные шаги рампы — отдельными сериями (isGuard, вне отчётного участка).
+        show_unus = self.show_unusable.get()
+        show_guard = self.show_guard.get()
         for direction, color in (("forward", COLOR_OK), ("reverse", COLOR_REV)):
             pts = [p for p in run.cvCurve if p.direction == direction and
-                   (p.usable or self.show_unusable.get())]
+                   (p.usable or show_unus) and not p.isGuard]
             self.cv_plot.add_series(
                 f"{'прямой' if direction == 'forward' else 'обратный'} ход",
                 [p.vMid_V for p in pts], [p.cSec_F for p in pts],
                 color=color, style="scatter", err=[p.uC_F for p in pts])
+            if show_guard:
+                gpts = [p for p in run.cvCurve if p.direction == direction and p.isGuard]
+                if gpts:
+                    self.cv_plot.add_series(
+                        f"{'прямой' if direction == 'forward' else 'обратный'} (защитный шаг)",
+                        [p.vMid_V for p in gpts], [p.cSec_F for p in gpts],
+                        color="#94a3b8", style="scatter")
         if self.show_true.get():
             tr = [p for p in run.cvCurve if p.cSecTrue_F is not None]
             if tr:
@@ -6246,23 +7930,82 @@ class ResultsTab:
                                         [p.vMid_V for p in tr],
                                         [p.cSecTrue_F for p in tr],
                                         color=COLOR_TRUE, dash=(5, 4), legend=True)
-        self.cv_plot.add_series("", [], [], legend=False)
+        # Точка разворота защиты (v1.4.0): метка на C–V.
+        if run.protection is not None and run.protection.triggered \
+                and run.protection.triggerV_V is not None:
+            self.cv_plot.add_vline(run.protection.triggerV_V, color="#d97706",
+                                   label="разворот защиты")
+        if run.reversal is not None:
+            self.cv_plot.add_vline(run.reversal.v_V, color=COLOR_REV,
+                                   label="ветвь от разворота")
         self.cv_plot.render()
+
+        # --- Телеметрия защиты Е7-12 (v1.4.0) ---
+        self._render_protection(run)
+
         rows = []
         tags = []
         for st in run.steps:
             rows.append((st.step, "прямой" if st.direction == "forward" else "обратный",
+                         "защ." if st.isGuard else "",
                          f"{st.vMid_V:.4g}", f"{st.dv_V:.4g}",
                          format_sci(st.cSec_F), format_sci(st.uC_F),
                          "OK" if st.tailOk else "не уст.",
                          ";".join(st.flags) if st.flags else "OK"))
-            if not st.usableForPair:
+            if st.isGuard:
+                tags.append("info")
+            elif not st.usableForPair:
                 tags.append("warn" if st.tailOk else "fail")
             else:
                 tags.append("ok")
         self.steps_table.set_rows(rows, tags)
         if run.steps:
             self._show_detail(run.steps[0])
+
+    def _render_protection(self, run: RunResult) -> None:
+        """Телеметрия детектора защиты: бейджи + график L_k(V) со сработавшими
+        окнами и линией разворота (порт ResultsPanel v1.4.0)."""
+        self.protection_plot.clear()
+        for w in self.protection_badges.winfo_children():
+            w.destroy()
+        prot = run.protection
+        probes = prot.probeLog if prot is not None else []
+        if prot is None or not prot.enabled or not probes:
+            self.protection_plot.add_series("", [], [], legend=False)
+            self.protection_plot.render()
+            badge(self.protection_badges, "защита выключена / телеметрии нет" if prot is None
+                  or not prot.enabled else "окон детектора нет", "info").pack(side="left", padx=2)
+            return
+        if prot.triggered and prot.triggerV_V is not None:
+            badge(self.protection_badges, f"разворот: {format_volts(prot.triggerV_V, 3)}",
+                  "warn").pack(side="left", padx=2)
+        if prot.damaged:
+            badge(self.protection_badges, "вердикт: DUT повреждён", "fail").pack(
+                side="left", padx=2)
+        tripped = sum(1 for p in probes if p.tripped)
+        badge(self.protection_badges,
+              f"окон сработало: {tripped} / {len(probes)}", "info").pack(
+            side="left", padx=2)
+        if run.reversal is not None:
+            badge(self.protection_badges,
+                  f"ветвь начата защитой от {run.reversal.v_V:.4g} В", "warn").pack(
+                side="left", padx=2)
+        xs = [p.v_V for p in probes]
+        ys = [p.iLeak_A for p in probes]
+        self.protection_plot.add_series("утечка L_k", xs, ys, color=COLOR_OK)
+        tx = [p.v_V for p in probes if p.tripped]
+        ty = [p.iLeak_A for p in probes if p.tripped]
+        if tx:
+            self.protection_plot.add_series("окно сработало", tx, ty, color="#dc2626",
+                                           style="scatter")
+        if prot.triggered and prot.triggerV_V is not None:
+            self.protection_plot.add_vline(prot.triggerV_V, color="#d97706", label="разворот")
+        if run.rampInfo is not None:
+            self.protection_plot.add_vline(run.rampInfo.reportedLow_V, color="#94a3b8",
+                                           label="V нач")
+            self.protection_plot.add_vline(run.rampInfo.reportedHigh_V, color="#94a3b8",
+                                           label="V кон")
+        self.protection_plot.render()
 
     def _on_step_select(self, iid: str) -> None:
         run = self._selected_run()
@@ -6315,6 +8058,17 @@ class ResultsTab:
         if st.kuhn is not None:
             lines.append(f"Кун: |Ī/r| = {format_farads(st.kuhn.cKuhn_F)} "
                          f"(r = {st.kuhn.rampRate_Vps:.4g} В/с)")
+        if st.isGuard:
+            lines.append("защитный шаг рампы: вне отчётного участка [V_нач, V_кон] (isGuard)")
+        if st.protection is not None:
+            p = st.protection
+            tstat = f"{p.tStat:.2f}" if p.tStat is not None else "—"
+            lines.append(
+                f"детектор защиты: L_k = {format_amps(p.iLeak_A)}, a_p = "
+                f"{format_sci(p.aP) if p.aP is not None else '—'}, "
+                f"σ = {format_sci(p.sigmaP) if p.sigmaP is not None else '—'}, "
+                f"a_p/σ = {tstat}"
+                + ("  → ОКНО СРАБОТАЛО" if p.tripped else ""))
         if st.truth is not None:
             t = st.truth
             lines.append(
@@ -6374,7 +8128,7 @@ class ScpiTab:
         from tkinter import ttk
         self.app = app
         self.state = app.state
-        outer = ttk.Frame(notebook, padding=10)
+        outer = ttk.Frame(getattr(notebook, "content", notebook), padding=10)
         notebook.add(outer, text=" SCPI ")
         top = ttk.Frame(outer)
         top.pack(fill="x")
@@ -6424,9 +8178,19 @@ class ScpiTab:
     def _generate(self) -> None:
         cfg = self.state.config
         proto = "aperture_charge" if self.proto_var.get().startswith("B") else "kuhn_staircase"
+        # ВЧ опция включена → период шага рампы учитывает выдержку плато ВЧ
+        # (Е7-12, METHOD §9) — паспорт Е7-12 передаётся в генератор (v1.4.0).
+        e712 = None
+        if getattr(self.app, "measurement_tab", None) is not None:
+            try:
+                if self.app.measurement_tab.hf_enabled_var.get():
+                    e712 = self.state.e712
+            except Exception:  # noqa: BLE001
+                e712 = None
         script, commands, notes = generate_scpi(cfg, protocol=proto,
                                                 direction=self.dir_var.get(),
-                                                include_reverse=self.rev_var.get())
+                                                include_reverse=self.rev_var.get(),
+                                                e712=e712)
         self.script_text.delete("1.0", "end")
         self.script_text.insert("1.0", script)
         self.cmd_table.set_rows([(c.cmd, c.comment) for c in commands])
@@ -6457,7 +8221,7 @@ class AnalysisTab:
         from tkinter import ttk
         self.app = app
         self.state = app.state
-        outer = ttk.Frame(notebook, padding=10)
+        outer = ttk.Frame(getattr(notebook, "content", notebook), padding=10)
         notebook.add(outer, text=" Анализ данных (qscv_final) ")
         self.outer = outer
 
@@ -6683,7 +8447,7 @@ class JournalTab:
         from tkinter import ttk
         self.app = app
         self.state = app.state
-        outer = ttk.Frame(notebook, padding=10)
+        outer = ttk.Frame(getattr(notebook, "content", notebook), padding=10)
         notebook.add(outer, text=" Журнал (§13) ")
         top = ttk.Frame(outer)
         top.pack(fill="x")
@@ -6836,7 +8600,7 @@ class ReferenceTab:
     def __init__(self, notebook, app):
         from tkinter import ttk
         self.app = app
-        outer = ttk.Frame(notebook, padding=10)
+        outer = ttk.Frame(getattr(notebook, "content", notebook), padding=10)
         notebook.add(outer, text=" Справочник ")
         canvas = ttk.Frame(outer)
         canvas.pack(fill="both", expand=True)
@@ -7066,7 +8830,7 @@ class ReferenceTab:
 
 # ============================== Приложение и точка входа ==============================
 
-CONFIG_FILENAME = "qscv_b2910bl_config.json"
+CONFIG_FILENAME = "qscvHF_b2910bl712_config.json"
 
 
 class AppState:
@@ -7134,8 +8898,24 @@ class AppState:
                     setattr(self.instrument, k, v)
             cfg = MeasurementConfig()
             for k, v in data.get("config", {}).items():
+                if k in ("ramp", "protection"):
+                    continue  # вложенные паспорта — разбираются ниже как объекты
                 if hasattr(cfg, k):
                     setattr(cfg, k, v)
+            # Рампа и защита (v1.4.0): вложенные паспорта — из словарей
+            rcfg = data.get("config", {}).get("ramp")
+            if isinstance(rcfg, dict):
+                for k, v in rcfg.items():
+                    if hasattr(cfg.ramp, k):
+                        setattr(cfg.ramp, k, v)
+            pcfg = data.get("config", {}).get("protection")
+            if isinstance(pcfg, dict):
+                if "enabled" in pcfg:
+                    cfg.protection.enabled = bool(pcfg["enabled"])
+                dcfg = pcfg.get("detector") or {}
+                for k, v in dcfg.items():
+                    if hasattr(cfg.protection.detector, k):
+                        setattr(cfg.protection.detector, k, v)
             self.config = cfg
             if data.get("dut_label") in DUT_PRESETS:
                 self.dut_label = data["dut_label"]
@@ -7170,11 +8950,173 @@ class AppState:
             return False
 
 
-class App:
-    """Главное окно: Notebook с вкладками, строка состояния, меню."""
+class DocumentShell:
+    """ЕДИНЫЙ ДОКУМЕНТ ОПЫТА вместо вкладок (порт page.tsx v1.4.0).
 
-    TAB_ORDER = ["equipment", "passport", "ff", "verification", "measurement",
-                 "results", "scpi", "analysis", "journal", "reference"]
+    Полотно фиксированной ширины, вертикальная прокрутка, секции в порядке
+    опыта, якорное оглавление слева. Интерфейс совместим с ttk.Notebook:
+    сам является виджетом-контейнером (кадры секций создаются с ним как
+    master) и предоставляет метод add."""
+
+    SECTION_KEYS = ["equipment", "passport", "ff", "verification", "measurement",
+                    "results", "analysis", "journal", "scpi", "reference"]
+
+    def __init__(self, master, app):
+        import tkinter as tk
+        from tkinter import ttk
+        self.app = app
+        self.sections: List[Dict] = []  # {key, title, frame, button}
+        self._active_key: Optional[str] = None
+
+        # Кадры секций создаются в self.content (прокручиваемое полотно):
+        # табы используют getattr(notebook, "content", notebook) как master,
+        # а сам DocumentShell — только для add() (совместимость с Notebook).
+        self._host = ttk.Frame(master)
+        self._host.pack(fill="both", expand=True)
+
+        body = ttk.Frame(self._host)
+        body.pack(fill="both", expand=True)
+        self.body = body
+
+        # --- Оглавление (якорная навигация, слева) ---
+        toc = ttk.Frame(body, padding=(10, 8))
+        toc.pack(side="left", fill="y")
+        ttk.Label(toc, text="ДОКУМЕНТ ОПЫТА", font=FONT_SMALL,
+                  foreground=COLOR_INFO).pack(anchor="w", pady=(0, 6))
+        self.toc_buttons_frame = ttk.Frame(toc)
+        self.toc_buttons_frame.pack(anchor="nw", fill="x")
+
+        # --- Полотно: прокручиваемый документ ---
+        wrap = ttk.Frame(body)
+        wrap.pack(side="left", fill="both", expand=True)
+        self.canvas = tk.Canvas(wrap, highlightthickness=0, bg="#FAFAFA")
+        self.vsb = ttk.Scrollbar(wrap, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self._scroll_notify)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.vsb.pack(side="right", fill="y")
+        self.content = ttk.Frame(self.canvas, padding=(14, 10))
+        self._win = self.canvas.create_window((0, 0), window=self.content, anchor="nw")
+
+        def _inner_configure(_event) -> None:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+        def _canvas_configure(event) -> None:
+            self.canvas.itemconfigure(self._win, width=event.width)
+
+        def _mousewheel(event) -> None:
+            first, last = self.canvas.yview()
+            if first > 0.0 or last < 1.0:
+                self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            return "break"
+
+        self.content.bind("<Configure>", _inner_configure)
+        self.canvas.bind("<Configure>", _canvas_configure)
+        # Колесо — прокрутка документа; график сам блокирует событие ("break").
+        self.install_wheel()
+
+    def _wheel_all(self, event):
+        """Прокрутка документа колесом (Win/mac: MouseWheel; Linux: Button-4/5)."""
+        down = 1
+        if getattr(event, "num", 0) == 4:
+            down = -1
+        elif getattr(event, "delta", 0) < 0:
+            down = 1
+        elif getattr(event, "delta", 0) > 0:
+            down = -1
+        first, last = self.canvas.yview()
+        if first > 0.0 or last < 1.0:
+            self.canvas.yview_scroll(down, "units")
+        return "break"
+
+    def install_wheel(self) -> None:
+        """(Пере)установка прокрутки документа колесом (bind_all: указатель
+        может быть над любым вложенным виджетом). Вложенные холсты секций
+        подменяют обработчик на Enter и возвращают его здесь на Leave."""
+        self.canvas.bind_all("<MouseWheel>", self._wheel_all)
+        self.canvas.bind_all("<Button-4>", self._wheel_all)
+        self.canvas.bind_all("<Button-5>", self._wheel_all)
+
+    # ------------------------------ интерфейс Notebook ------------------------------
+
+    def add(self, frame, text: str = "") -> None:
+        """Регистрирует секцию документа (вместо notebook.add)."""
+        from tkinter import ttk
+        key = self.SECTION_KEYS[len(self.sections)] if len(self.sections) < len(self.SECTION_KEYS) \
+            else f"section{len(self.sections)}"
+        frame.pack(fill="x", expand=True, pady=(0, 20))
+        title = text.strip().strip("§§ ")
+
+        def go(_key=key) -> None:
+            self.scroll_to(_key)
+
+        btn = ttk.Button(self.toc_buttons_frame, text=text.strip(), command=go)
+        btn.pack(anchor="w", fill="x", pady=1)
+        self.sections.append(dict(key=key, title=title, frame=frame, button=btn))
+
+    # ------------------------------ навигация ------------------------------
+
+    def scroll_to(self, key: str) -> None:
+        """Прокрутка документа к секции (якорная навигация)."""
+        for i, sec in enumerate(self.sections):
+            if sec["key"] == key:
+                try:
+                    total = max(1, self.content.winfo_height())
+                    y = sec["frame"].winfo_y()
+                    self.canvas.yview_moveto(max(0.0, (y - 8) / total))
+                except Exception:  # noqa: BLE001
+                    pass
+                self._set_active(key)
+                return
+
+    def _set_active(self, key: str) -> None:
+        """Подсветка оглавления + refresh активной секции (как смена вкладки)."""
+        if key == self._active_key:
+            return
+        self._active_key = key
+        for sec in self.sections:
+            if sec["key"] == key:
+                sec["button"].configure(state="disabled")  # выделение текущей секции
+            else:
+                try:
+                    sec["button"].configure(state="normal")
+                except Exception:  # noqa: BLE001
+                    pass
+        tab = self.app.tabs.get(key) if getattr(self.app, "tabs", None) else None
+        if tab is not None and hasattr(tab, "refresh"):
+            try:
+                tab.refresh()
+            except Exception:  # noqa: BLE001
+                pass
+        if hasattr(self.app, "refresh_footer"):
+            try:
+                self.app.refresh_footer()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _scroll_notify(self, first: float, last: float) -> None:
+        """Прокрутка: обновить скроллбар и подсветить секцию у верха окна."""
+        self.vsb.set(first, last)
+        try:
+            canvas_top = float(first) * max(0, self.content.winfo_height())
+            best = None
+            for sec in self.sections:
+                y = sec["frame"].winfo_y()
+                if y - 40 <= canvas_top and (best is None or y >= best[1]):
+                    best = (sec["key"], y)
+            if best is not None:
+                self._set_active(best[0])
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class App:
+    """Главное окно: ЕДИНЫЙ ДОКУМЕНТ ОПЫТА (порт page.tsx v1.4.0) — не вкладки:
+    шапка с заголовком и индикатором, якорное оглавление слева, документ в
+    порядке опыта (оборудование → паспорт → фемтофарады → верификация →
+    измерение (SMU + ВЧ на одном листе) → результаты → анализ → журнал →
+    SCPI → справка), футер с текущими параметрами и строка состояния."""
+
+    TAB_ORDER = DocumentShell.SECTION_KEYS
 
     def __init__(self, root):
         import tkinter as tk
@@ -7183,7 +9125,9 @@ class App:
         self.state = AppState()
         self.state.load()
         root.title(APP_TITLE)
-        root.geometry("1180x780")
+        # Полотно 1280 точек (порт page.tsx: компоновка фиксирована)
+        root.geometry("1280x860")
+        root.minsize(1040, 640)
 
         # Меню.
         menubar = tk.Menu(root)
@@ -7199,27 +9143,47 @@ class App:
         menubar.add_cascade(label="Справка", menu=helpmenu)
         root.config(menu=menubar)
 
-        # Строка состояния.
+        # Шапка документа (sticky): заголовок + индикатор режима.
+        header = ttk.Frame(root, padding=(12, 6, 12, 4))
+        header.pack(side="top", fill="x")
+        title_box = ttk.Frame(header)
+        title_box.pack(side="left")
+        ttk.Label(title_box, text="QSCV(B2910BL)HFCV(Е7-12)", font=("", 12, "bold")).pack(side="left")
+        ttk.Label(title_box, text=" — квазистатическая C–V + ВЧ C–V (Е7-12, 1 МГц)",
+                  foreground=COLOR_INFO).pack(side="left")
+        ttk.Label(title_box, text="   Единый документ опыта · Методика §1–14 · METHOD (QS+HF)",
+                  foreground=COLOR_TRUE, font=FONT_SMALL).pack(side="left", padx=8)
+        self.busy_var = tk.StringVar(value="Режим симуляции (прибор не подключён)")
+        self.busy_label = ttk.Label(header, textvariable=self.busy_var,
+                                    foreground=COLOR_WARN, font=FONT_SMALL)
+        self.busy_label.pack(side="right")
+
+        # Строка состояния (низ окна).
         self.status_var = tk.StringVar(value="Готово. Режим по умолчанию — симуляция.")
         self.status_label = ttk.Label(root, textvariable=self.status_var,
                                       relief="sunken", anchor="w", padding=4)
         self.status_label.pack(side="bottom", fill="x")
 
-        # Вкладки.
-        self.notebook = ttk.Notebook(root)
-        self.notebook.pack(fill="both", expand=True)
+        # Футер документа (модель/схема/протокол + DUT/рампа) — прижат к низу.
+        self.footer_var = tk.StringVar(value="")
+        ttk.Label(root, textvariable=self.footer_var, relief="groove", anchor="w",
+                  padding=(8, 3), foreground=COLOR_INFO,
+                  font=FONT_MONO).pack(side="bottom", fill="x")
+
+        # ЕДИНЫЙ ДОКУМЕНТ (не вкладки): оглавление слева + прокручиваемые секции.
+        self.doc = DocumentShell(root, self)
         self.tabs: Dict[str, object] = {}
-        self.equipment_tab = EquipmentTab(self.notebook, self)
-        self.passport_tab = PassportTab(self.notebook, self)
-        self.ff_tab = FfTab(self.notebook, self)
-        self.verification_tab = VerificationTab(self.notebook, self)
-        # ВЧ опция (Е7-12) — секция вкладки «Измерение (§7)», а не отдельная вкладка
-        self.measurement_tab = MeasurementTab(self.notebook, self)
-        self.results_tab = ResultsTab(self.notebook, self)
-        self.scpi_tab = ScpiTab(self.notebook, self)
-        self.analysis_tab = AnalysisTab(self.notebook, self)
-        self.journal_tab = JournalTab(self.notebook, self)
-        self.reference_tab = ReferenceTab(self.notebook, self)
+        self.equipment_tab = EquipmentTab(self.doc, self)
+        self.passport_tab = PassportTab(self.doc, self)
+        self.ff_tab = FfTab(self.doc, self)
+        self.verification_tab = VerificationTab(self.doc, self)
+        # ВЧ опция (Е7-12) — секция документа «Измерение (§7)», не отдельный раздел
+        self.measurement_tab = MeasurementTab(self.doc, self)
+        self.results_tab = ResultsTab(self.doc, self)
+        self.analysis_tab = AnalysisTab(self.doc, self)
+        self.journal_tab = JournalTab(self.doc, self)
+        self.scpi_tab = ScpiTab(self.doc, self)
+        self.reference_tab = ReferenceTab(self.doc, self)
         self.tabs = {
             "equipment": self.equipment_tab, "passport": self.passport_tab,
             "ff": self.ff_tab, "verification": self.verification_tab,
@@ -7228,7 +9192,8 @@ class App:
             "scpi": self.scpi_tab, "analysis": self.analysis_tab,
             "journal": self.journal_tab, "reference": self.reference_tab,
         }
-        self.notebook.bind("<<NotebookTabChanged>>", self._tab_changed)
+        self.doc.scroll_to("equipment")
+        self.refresh_footer()
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ------------------------------ сервис ------------------------------
@@ -7242,27 +9207,44 @@ class App:
         except Exception:  # noqa: BLE001
             pass
 
+    def set_busy(self, busy: bool) -> None:
+        """Индикатор режима в шапке (порт page.tsx: busy/runs/simulation)."""
+        if busy:
+            self.busy_var.set("Выполняется…")
+            self.busy_label.configure(foreground=COLOR_WARN)
+        elif self.state.runs:
+            self.busy_var.set(f"Прогонов: {len(self.state.runs)}")
+            self.busy_label.configure(foreground=COLOR_OK)
+        else:
+            self.busy_var.set("Режим симуляции (прибор не подключён)")
+            self.busy_label.configure(foreground=COLOR_WARN)
+
+    def refresh_footer(self) -> None:
+        """Футер: схема/протокол + DUT/compliance/рампа (порт page.tsx)."""
+        cfg = self.state.config
+        instr = self.state.instrument
+        proto = ("Протокол B: зарядовый (апертуры)" if cfg.protocol == "aperture_charge"
+                 else "Протокол A: линейная развёртка (Кун)")
+        wiring = ("4-проводная схема (Force/Sense HI → затвор)" if instr.wiring == "4w"
+                  else "2-проводная схема")
+        ramp = cfg.ramp
+        ramp_txt = (f"рампа: {'шаг+скорость' if ramp.mode == 'step' else 'скорость'} "
+                    f"{ramp.rate_V_per_s:g} В/с · вынос {ramp.guardSteps} шагов"
+                    if ramp is not None else "")
+        self.footer_var.set(
+            f" {instr.model or 'B2910BL'} · {wiring} · {proto}   |   "
+            f"DUT: {self.state.dut_label} · I_comp {format_eng(cfg.iCompliance_A, 'А')}"
+            f" · {ramp_txt} · защита Е7-12: "
+            f"{'ВКЛ' if cfg.protection is not None and cfg.protection.enabled else 'ВЫКЛ'}")
+
     def copy_to_clipboard(self, text: str) -> None:
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
         self.status("Скопировано в буфер обмена", "ok")
 
     def select_tab(self, key: str) -> None:
-        """Выбор вкладки по ключу — вкладки добавлены в порядке TAB_ORDER."""
-        try:
-            self.notebook.select(self.TAB_ORDER.index(key))
-        except ValueError:
-            pass
-
-    def _tab_changed(self, _event) -> None:
-        try:
-            idx = self.notebook.index(self.notebook.select())
-            key = self.TAB_ORDER[idx]
-            tab = self.tabs.get(key)
-            if tab is not None:
-                tab.refresh()
-        except Exception:  # noqa: BLE001
-            pass
+        """Прокрутка документа к секции по ключу (якорная навигация)."""
+        self.doc.scroll_to(key)
 
     def _save_config(self) -> None:
         self.state.save()
@@ -7272,15 +9254,23 @@ class App:
         self.state.config = MeasurementConfig()
         self.state.dut_label = "demo_qscv"
         self.passport_tab._reload("Конфигурация сброшена к значениям по умолчанию")
+        self.refresh_footer()
 
     def _about(self) -> None:
         from tkinter import messagebox
         messagebox.showinfo("О программе", (
             f"{APP_TITLE}\nВерсия {APP_VERSION}\n\n"
-            "Автономный порт веб-приложения QSCV(B2910BL)HFCV(Е7-12) с расширением "
-            "диапазона ёмкостей до фемтофарад и совмещённым опытом QS+HF "
-            "(METHOD.pdf).\n\n"
-            "ВЧ опция (Е7-12, CG, 1 МГц) — на вкладке «Измерение (§7)» рядом с режимом "
+            "Автономный однофайловый скрипт qscvHF_b2910bl712.py — порт веб-приложения "
+            "QSCV(B2910BL)HFCV(Е7-12) с расширением диапазона ёмкостей до фемтофарад "
+            "и совмещённым опытом QS+HF (METHOD.pdf).\n\n"
+            "ИНТЕРФЕЙС — ЕДИНЫЙ ДОКУМЕНТ ОПЫТА (не вкладки): порядок опыта, вертикальная "
+            "прокрутка, якорное оглавление слева; графики интерактивные (перекрестие-"
+            "отсчёт, зум колесом, панорама, лин/лог оси).\n\n"
+            "Рампа с выносом (guardSteps шагов за [V_нач, V_кон]) и защита Е7-12 (пробой "
+            "DUT): детектор нелинейности I(V) по данным B2910BL, срабатывание → "
+            "ОДНОКРАТНЫЙ РАЗВОРОТ РАМПЫ, не блокировка; не успокаивается на обратном "
+            "ходу — вердикт «DUT повреждён».\n\n"
+            "ВЧ опция (Е7-12, CG, 1 МГц) — в секции «Измерение (§7)» рядом с режимом "
             "SMU: один опыт на одном DUT, запуск общей кнопкой измерения. Смещение от "
             "Е7-12 никогда не используется.\n\n"
             "Основания: методика квазистатических измерений на Keysight B2910BL; "
@@ -7377,8 +9367,10 @@ def run_demo(output: Path, dut_label: str = "demo_qscv",
                 e712_kop_log(e712, kop_steps), encoding="utf-8")
     (output / "steps.csv").write_text(steps_csv(runs), encoding="utf-8")
     script, _cmds, _notes = generate_scpi(cfg, protocol=cfg.protocol,
-                                          direction="forward", include_reverse=True)
+                                          direction="forward", include_reverse=True,
+                                          e712=e712)
     (output / "qscv_b2910bl.scpi").write_text(script, encoding="utf-8")
+    (output / "qscvHF_b2910bl712.scpi").write_text(script, encoding="utf-8")
 
     # --- Офлайн-анализ (кругозам: журнал → acquisition → шаги/пары) ---
     rows: List[AcquisitionRow] = []
@@ -7455,11 +9447,13 @@ def run_demo(output: Path, dut_label: str = "demo_qscv",
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="qscv_b2910bl",
+        prog="qscvHF_b2910bl712",
         description="QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V + ВЧ C-V (Е7-12) "
                     "(GUI / офлайн-демо). Автономный скрипт: стандартная библиотека Python; "
-                    "pyvisa — опционально для реального прибора. ВЧ опция (Е7-12) в GUI — "
-                    "на вкладке «Измерение (§7)».")
+                    "pyvisa — опционально для реального прибора. Интерфейс — ЕДИНЫЙ "
+                    "ДОКУМЕНТ ОПЫТА (не вкладки); ВЧ опция (Е7-12) — в секции «Измерение (§7)». "
+                    "Рампа с выносом и защита Е7-12 (детектор производной утечки → "
+                    "однократный разворот рампы).")
     parser.add_argument("--demo", metavar="DIR", nargs="?", const="qscv_demo",
                         help="офлайн-прогон без GUI: записать CSV/JSON/SCPI в DIR")
     parser.add_argument("--dut", default="demo_qscv",

@@ -3,17 +3,17 @@ import { readFile } from "fs/promises";
 import path from "path";
 
 /**
- * Отдаёт автономный Python-скрипт qscv_b2910bl.py (порт веб-приложения
+ * Отдаёт автономный Python-скрипт qscvHF_b2910bl712.py (порт веб-приложения
  * с расширением диапазона ёмкостей до фемтофарад и совмещённым опытом
  * QS+HF по Е7-12) как загружаемый файл.
  *
- * Поиск: сначала webapp/download/qscv_b2910bl.py, затем qscv_b2910bl.py
+ * Поиск: сначала webapp/download/qscvHF_b2910bl712.py, затем qscvHF_b2910bl712.py
  * рядом с корнем приложения (раскладка репозитория: скрипт лежит рядом
  * с папкой webapp/).
  */
 const SCRIPT_CANDIDATES = [
-  path.join(process.cwd(), "download", "qscv_b2910bl.py"),
-  path.join(process.cwd(), "..", "qscv_b2910bl.py"),
+  path.join(process.cwd(), "download", "qscvHF_b2910bl712.py"),
+  path.join(process.cwd(), "..", "qscvHF_b2910bl712.py"),
 ];
 
 export async function GET() {
@@ -24,7 +24,7 @@ export async function GET() {
         status: 200,
         headers: {
           "Content-Type": "text/x-python; charset=utf-8",
-          "Content-Disposition": 'attachment; filename="qscv_b2910bl.py"',
+          "Content-Disposition": 'attachment; filename="qscvHF_b2910bl712.py"',
           "Cache-Control": "no-store",
         },
       });
