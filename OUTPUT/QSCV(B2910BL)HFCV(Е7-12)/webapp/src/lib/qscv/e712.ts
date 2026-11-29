@@ -1,6 +1,10 @@
 /**
  * Е7-12 — ВЧ C–V (1 МГц) в совмещённом опыте QS+HF (METHOD.pdf).
  *
+ * У Е7-12 СОБСТВЕННЫЙ VISA-ресурс — отдельный USB-КОП адаптер UsbGpib V2
+ * (VID 0x03EB, PID 0x2065), НЕ ресурс SMU B2910BL: два прибора = две
+ * независимые VISA-сессии; КОП-адрес 1..30 задаётся адаптеру командой !addr.
+ *
  * Протокол — из E712_GUI_v1_5_0.py (табл. 5/6 ТО 2.724.011), ТОЛЬКО режим CG;
  * логика и GUI того скрипта не используются — только адресация прибора:
  *   - адаптер UsbGpib V2 (xyphro): VID 0x03EB, PID 0x2065;
@@ -92,6 +96,15 @@ export function validateE712(e712: E712Config): void {
     !Number.isInteger(e712.gpibAddr) || e712.gpibAddr < 1 || e712.gpibAddr > 30
   ) {
     bad("КОП-адрес Е7-12 должен быть целым 1..30");
+  }
+  // Собственный VISA-ресурс Е7-12 — опционален (пусто = автопоиск UsbGpib V2).
+  // Отсутствующее поле (старые снимки/запросы) трактуется как автопоиск.
+  const visaResource: unknown = (e712 as { visaResource?: unknown }).visaResource ?? "";
+  if (typeof visaResource !== "string" || /\s/.test(visaResource)) {
+    bad(
+      "VISA-ресурс Е7-12 — строка без пробелов (пусто = автопоиск адаптера UsbGpib V2); " +
+        "это собственный ресурс Е7-12, а не ресурс SMU B2910BL",
+    );
   }
   if (e712.level !== "x0.1" && e712.level !== "x1") bad("Уровень Е7-12: x0.1 или x1");
   const ranges: E712Range[] = ["AUTO", 1, 2, 3, 4, 5];
@@ -223,7 +236,14 @@ export function e712KopLog(cfg: E712Config, steps: KopLogStep[]): string {
   lines.push("' смещение подаёт B2910BL через штатный вход Е7-12 (20 кОм в DC-ветви, METHOD §2).");
   lines.push("' Коррекция электрической длины фикстуры — штатная в Е7-12 (§10). Предел системы: 200 В (§12).");
   lines.push("");
-  lines.push("' --- Подключение: адаптер UsbGpib V2 (VID 03EB, PID 2065), pyvisa");
+  lines.push("' --- Подключение: СОБСТВЕННЫЙ VISA-ресурс Е7-12 — адаптер UsbGpib V2 (VID 03EB, PID 2065), pyvisa");
+  lines.push("' Два прибора = две независимые VISA-сессии: ресурс Е7-12 НЕ является ресурсом SMU B2910BL.");
+  const visaResource = (cfg.visaResource ?? "").trim();
+  if (visaResource) {
+    lines.push(`OPEN ${visaResource}  ' rm.open_resource(«${visaResource}») — собственный VISA-ресурс Е7-12`);
+  } else {
+    lines.push("' VISA-ресурс не задан — автопоиск адаптера UsbGpib V2 по VID 03EB / PID 2065");
+  }
   lines.push(`!addr ${cfg.gpibAddr}`);
   lines.push("!autoid off");
   lines.push("' --- СБУ (DCL) — исходное состояние прибора (запись регистров не читается)");

@@ -36,6 +36,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -90,7 +91,8 @@ export function HfOptionCard() {
         <CardDescription>
           ВЧ C–V снимается ОДНОВРЕМЕННО с QS-измерением SMU на том же DUT: Е7-12 (CG, 1 МГц)
           измеряет комплексную проводимость на плато каждого шага. Требуется протокол B
-          (aperture_charge). Запуск — общей кнопкой измерения.
+          (aperture_charge). Запуск — общей кнопкой измерения. У Е7-12 собственный
+          VISA-ресурс (адаптер UsbGpib V2), отдельный от SMU B2910BL.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -123,6 +125,24 @@ export function HfOptionCard() {
                 onChange={(v) => patchE712({ gpibAddr: Math.round(v) })}
                 min={1}
               />
+              {/* Собственный VISA-ресурс Е7-12 — отдельная VISA-сессия, НЕ ресурс SMU */}
+              <div className="col-span-2 space-y-1.5 sm:col-span-2 lg:col-span-5">
+                <Label className="text-xs" htmlFor="e712-visa-resource">
+                  VISA-ресурс Е7-12 — собственный
+                </Label>
+                <Input
+                  id="e712-visa-resource"
+                  className="font-mono text-xs"
+                  placeholder="USB0::0x03EB::0x2065::…::INSTR — пусто = автопоиск UsbGpib V2"
+                  value={e712.visaResource}
+                  onChange={(e) => patchE712({ visaResource: e.target.value })}
+                  aria-describedby="e712-visa-hint"
+                />
+                <p id="e712-visa-hint" className="text-[11px] leading-snug text-muted-foreground">
+                  Адаптер UsbGpib V2 (VID 03EB / PID 2065) — отдельная VISA-сессия, не ресурс SMU
+                  B2910BL. Пусто — автопоиск по VID/PID; КОП-адрес прибору задаётся отдельно (!addr).
+                </p>
+              </div>
               <div className="space-y-1.5">
                 <Label className="text-xs">Уровень сигнала</Label>
                 <Select
@@ -559,7 +579,12 @@ export function HfResultsSection() {
           )}
           <p className="text-[11px] text-muted-foreground">
             Конфигурация опыта: апертура {formatSci(apertureFromConfig(config), 2)} с; КОП-адрес
-            Е7-12 — {e712.gpibAddr}; усреднение ЗАП — {e712.averages}; Vac — {e712.vacRms_V} В (СКЗ).
+            Е7-12 — {e712.gpibAddr}; VISA-ресурс Е7-12 —{" "}
+            {(e712.visaResource ?? "").trim()
+              ? (e712.visaResource ?? "").trim()
+              : "автопоиск (UsbGpib V2)"}{" "}
+            — собственный, отдельный от SMU; усреднение ЗАП — {e712.averages}; Vac —{" "}
+            {e712.vacRms_V} В (СКЗ).
           </p>
         </CardContent>
       </Card>

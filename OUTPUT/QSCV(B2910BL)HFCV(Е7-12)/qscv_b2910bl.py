@@ -30,7 +30,10 @@ pyvisa — опционально, только для реального при
     фикстуры — штатная в Е7-12 (повторно не вычитается, §10);
   * E712_GUI_v1_5_0.py — протокол Е7-12 (табл. 5/6 ТО 2.724.011): взяты
     ТОЛЬКО адресация прибора (UsbGpib V2, !addr, !autoid off, GET/DCL) и
-    команды режима CG; логика и GUI того скрипта не используются;
+    команды режима CG; логика и GUI того скрипта не используются.
+    У Е7-12 СОБСТВЕННЫЙ VISA-ресурс — отдельный USB-КОП адаптер UsbGpib V2
+    (VID 0x03EB, PID 0x2065), НЕ ресурс SMU B2910BL: два прибора = две
+    независимые VISA-сессии (КОП-адрес задаётся адаптеру командой !addr);
   * B2900B-BL Series Programming Guide, Edition 1 — триггерная модель
     (:TRIG:SOUR TIM / :TRIG:TIM / :TRIG:COUN / :TRIG:TRAN:DEL / :TRIG:ACQ:DEL,
     :SOUR:VOLT:TRIG, :FETC:ARR:CURR?, *WAI и др.).
@@ -81,7 +84,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 APP_TITLE = "QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V (фемтофарады) + ВЧ C-V (Е7-12)"
 
 # ============================== PRNG (порт smu.ts) ==============================
@@ -491,12 +494,18 @@ E712_FREQUENCY_HZ = 1_000_000.0  # частота тест-сигнала Е7-12
 class E712Config:
     """Паспорт Е7-12 — только адресация и режим CG (E712_GUI_v1_5_0.py).
 
+    У Е7-12 СОБСТВЕННЫЙ VISA-ресурс — отдельный USB-КОП адаптер UsbGpib V2
+    (VID 0x03EB, PID 0x2065), НЕ ресурс SMU B2910BL: два прибора = две
+    независимые VISA-сессии. visaResource — строка ресурса (пусто =
+    автопоиск адаптера по VID/PID); КОП-адрес 1..30 задаётся командой !addr.
+
     Смещение от Е7-12 НИКОГДА не используется: байты групп 0x4_/0x5_/0x6_/0x7_
     (вид смещения и его разряды) запрещены на уровне драйвера; смещение подаёт
     B2910BL через штатный вход Е7-12 (METHOD §2, 20 кОм в DC-ветви).
     Коррекция электрической длины фикстуры — штатная в Е7-12 (§10).
     """
     gpibAddr: int = 1            # КОП-адрес 1..30
+    visaResource: str = ""       # СОБСТВЕННЫЙ VISA-ресурс Е7-12 (UsbGpib V2); "" = автопоиск
     level: str = "x0.1"          # x0.1 (0x10, 0.1 В) | x1 (0x14, 1.0 В)
     range: object = "AUTO"       # "AUTO" (0x20) | 1..5 (0x2E…0x2A)
     averages: int = 1            # усреднение: GET-запусков на плато (1..100)
@@ -1185,6 +1194,12 @@ def validate_e712(e712: E712Config) -> None:
     """Валидация паспорта Е7-12 (бросает ValueError)."""
     if not isinstance(e712.gpibAddr, int) or not 1 <= e712.gpibAddr <= 30:
         raise ValueError("КОП-адрес Е7-12 должен быть целым 1..30")
+    # Собственный VISA-ресурс Е7-12 (опционален; пусто = автопоиск UsbGpib V2)
+    visa = (getattr(e712, "visaResource", "") or "").strip()
+    if any(ch.isspace() for ch in visa):
+        raise ValueError("VISA-ресурс Е7-12 — строка без пробелов "
+                         "(пусто = автопоиск адаптера UsbGpib V2); "
+                         "это собственный ресурс Е7-12, а не ресурс SMU B2910BL")
     if e712.level not in E712_LEVEL_CODES:
         raise ValueError("Уровень Е7-12: x0.1 или x1")
     if e712.range not in E712_RANGE_CODES:
@@ -3756,7 +3771,16 @@ def e712_kop_log(cfg: E712Config, steps: List[Tuple[str, int, float, int]]) -> s
         "' смещение подаёт B2910BL через штатный вход Е7-12 (20 кОм в DC-ветви, METHOD §2).",
         "' Коррекция электрической длины фикстуры — штатная в Е7-12 (§10). Предел системы: 200 В (§12).",
         "",
-        "' --- Подключение: адаптер UsbGpib V2 (VID 03EB, PID 2065), pyvisa",
+        "' --- Подключение: СОБСТВЕННЫЙ VISA-ресурс Е7-12 — адаптер UsbGpib V2 (VID 03EB, PID 2065)",
+        "' Два прибора = две независимые VISA-сессии: ресурс Е7-12 НЕ является ресурсом SMU B2910BL",
+    ]
+    visa_resource = (getattr(cfg, "visaResource", "") or "").strip()
+    if visa_resource:
+        lines.append(f"OPEN {visa_resource}  ' rm.open_resource({visa_resource!r}) — "
+                     "собственный VISA-ресурс Е7-12")
+    else:
+        lines.append("' VISA-ресурс не задан — автопоиск адаптера UsbGpib V2 по VID 03EB / PID 2065")
+    lines += [
         f"!addr {cfg.gpibAddr}",
         "!autoid off",
         "' --- СБУ (DCL) — исходное состояние прибора (запись регистров не читается)",
@@ -3825,6 +3849,13 @@ def e712_decode_measurement(data: bytes) -> Tuple[float, str]:
 class E712Driver:
     """Драйвер реального Е7-12 через адаптер UsbGpib V2 (pyvisa) — только CG.
 
+    У Е7-12 СОБСТВЕННЫЙ VISA-ресурс — отдельный USB-КОП адаптер UsbGpib V2
+    (VID 0x03EB, PID 0x2065), НЕ ресурс SMU B2910BL: два прибора = две
+    независимые VISA-сессии. Порядок выбора ресурса при connect():
+      1) аргумент resource (если задан);
+      2) cfg.visaResource — собственный VISA-ресурс из паспорта ВЧ-опции;
+      3) автопоиск адаптера UsbGpib V2 по VID/PID в rm.list_resources().
+
     Из E712_GUI_v1_5_0.py взяты ТОЛЬКО адресация и команды CG:
       - адаптер UsbGpib V2: «!addr N» (КОП-адрес), «!autoid off» (обязательно —
         иначе адаптер шлёт «*IDN?» КАК ДАННЫЕ и портит регистры прибора);
@@ -3874,8 +3905,10 @@ class E712Driver:
     def connect(self) -> str:
         """Открытие сессии: адаптер → !addr → !autoid off → СБУ (DCL).
 
-        Байты смещения (группы 0x4_/0x5_/0x6_/0x7_) НЕ отправляются никогда;
-        аппаратный выключатель внутреннего смещения Е7-12 должен быть ОТКЛ.
+        Собственный VISA-ресурс Е7-12: resource > cfg.visaResource > автопоиск
+        (VID/PID адаптера UsbGpib V2). Байты смещения (группы 0x4_/0x5_/0x6_/0x7_)
+        НЕ отправляются никогда; аппаратный выключатель внутреннего смещения
+        Е7-12 должен быть ОТКЛ.
         """
         try:
             import pyvisa  # ленивый импорт
@@ -3887,7 +3920,10 @@ class E712Driver:
         except Exception as e:  # noqa: BLE001
             raise InstrumentError(
                 "ResourceManager не открыт — установите VISA-бэкенд: " + str(e)) from e
-        resource = self.resource or self._find_usbgpib_resource()
+        # Собственный VISA-ресурс Е7-12 (НЕ ресурс SMU): аргумент > паспорт > автопоиск
+        resource = (self.resource
+                    or (getattr(self.cfg, "visaResource", "") or "").strip()
+                    or self._find_usbgpib_resource())
         if not resource:
             raise InstrumentError(
                 f"Адаптер UsbGpib V2 (VID 0x{USB_GPIB_V2_VID:04X}, "
@@ -5395,6 +5431,16 @@ class HfSection:
             f.on_change = self._refresh_diagnostics
         for var in (self.level_var, self.range_var):
             var.trace_add("write", lambda *_: self._refresh_diagnostics())
+        # Собственный VISA-ресурс Е7-12 — отдельный адаптер UsbGpib V2,
+        # НЕ ресурс SMU B2910BL (два прибора = две независимые VISA-сессии).
+        vf = ttk.Frame(passp)
+        vf.pack(fill="x", pady=(6, 0))
+        ttk.Label(vf, text="VISA-ресурс Е7-12 (собств.)").pack(side="left")
+        self.e712_visa_var = tk.StringVar(value="")
+        ttk.Entry(vf, textvariable=self.e712_visa_var, width=34).pack(side="left", padx=4)
+        ttk.Label(vf, text="пусто = автопоиск UsbGpib V2 (VID 03EB, PID 2065); "
+                          "это НЕ ресурс SMU",
+                  foreground=COLOR_INFO).pack(side="left")
         self.diag_label = ttk.Label(passp, text="", justify="left", font=FONT_MONO,
                                     foreground=COLOR_TRUE)
         self.diag_label.pack(anchor="w", pady=(6, 0))
@@ -5484,8 +5530,10 @@ class HfSection:
         level = "x0.1" if self.level_var.get().startswith("x0.1") else "x1"
         rng = self.range_var.get()
         rng_val: object = rng if rng == "AUTO" else int(rng)
+        visa = (self.e712_visa_var.get() or "").strip()
         return E712Config(
-            gpibAddr=int(addr), level=level, range=rng_val, averages=int(avg),
+            gpibAddr=int(addr), visaResource=visa, level=level, range=rng_val,
+            averages=int(avg),
             cycleTime_s=float(cycle), timeBoundS_s=float(tbound), vacRms_V=float(vac),
             rBias_ohm=float(rb), uC_rel=float(uc), uGAbs_S=float(ug))
 
@@ -5877,8 +5925,9 @@ class MeasurementTab:
                 messagebox.showerror(
                     "QSCV+HF",
                     "Совмещённый опыт QS+HF пока только в симуляции: режим прибора "
-                    "для Е7-12 не реализован (смещение подаёт B2910BL, драйвер Е7-12 — "
-                    "UsbGpib V2)")
+                    "для Е7-12 не реализован (смещение подаёт B2910BL через штатный "
+                    "вход; у Е7-12 собственный VISA-ресурс — адаптер UsbGpib V2, "
+                    "задаётся в паспорте ВЧ-опции на этой вкладке)")
                 return
             try:
                 e712 = self.hf_section.collect_e712()
@@ -7427,6 +7476,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                              "joint_records.csv (§9), КОП-журнал Е7-12")
     parser.add_argument("--e712-addr", type=int, default=1, metavar="N",
                         help="КОП-адрес Е7-12 (1..30, по умолчанию 1)")
+    parser.add_argument("--e712-visa", default="", metavar="RESOURCE",
+                        help="собственный VISA-ресурс Е7-12 — адаптер UsbGpib V2 "
+                             "(напр. USB0::0x03EB::0x2065::...::INSTR), НЕ ресурс SMU; "
+                             "по умолчанию — автопоиск по VID/PID")
     parser.add_argument("--e712-level", default="x0.1", choices=["x0.1", "x1"],
                         help="уровень тест-сигнала Е7-12 (по умолчанию x0.1)")
     parser.add_argument("--e712-range", default="AUTO",
@@ -7451,7 +7504,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         e712 = None
         if args.hf:
             e712 = E712Config(
-                gpibAddr=args.e712_addr, level=args.e712_level,
+                gpibAddr=args.e712_addr,
+                visaResource=(args.e712_visa or "").strip(),
+                level=args.e712_level,
                 range=("AUTO" if args.e712_range == "AUTO" else int(args.e712_range)),
                 averages=args.e712_avg, rBias_ohm=args.r_bias_ohm)
         return run_demo(Path(args.demo), dut_label=dut, cfg=cfg, e712=e712)

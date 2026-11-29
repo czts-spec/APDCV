@@ -46,6 +46,10 @@ export const DEFAULT_INSTRUMENT: InstrumentPassport = {
  * Паспорт Е7-12 — только адресация и режим CG
  * (E712_GUI_v1_5_0.py: DEFAULT_GPIB_ADDR, табл. 5/6, ТО 2.724.011).
  *
+ * У Е7-12 СОБСТВЕННЫЙ VISA-ресурс — отдельный USB-КОП адаптер UsbGpib V2
+ * (VID 0x03EB, PID 0x2065), НЕ ресурс SMU B2910BL: два прибора = две
+ * независимые VISA-сессии (КОП-адрес 1..30 задаётся адаптеру командой !addr).
+ *
  * Смещение от Е7-12 НИКОГДА не используется: байты групп 0x4_/0x5_/0x6_/0x7_
  * (вид смещения и его разряды) запрещены на уровне драйвера; смещение подаёт
  * B2910BL через штатный вход Е7-12 (METHOD §2, 20 кОм в DC-ветви).
@@ -56,6 +60,7 @@ export type E712Range = "AUTO" | 1 | 2 | 3 | 4 | 5; // 0x20 / 0x2E…0x2A
 
 export interface E712Config {
   gpibAddr: number; // КОП-адрес 1..30 (по умолчанию 1)
+  visaResource: string; // СОБСТВЕННЫЙ VISA-ресурс Е7-12 (UsbGpib V2); "" = автопоиск по VID/PID
   level: E712Level; // уровень тест-сигнала
   range: E712Range; // предел измерения (АВТ по умолчанию)
   averages: number; // усреднение: GET-запусков на плато (1..100)
@@ -70,6 +75,7 @@ export interface E712Config {
 
 export const DEFAULT_E712: E712Config = {
   gpibAddr: 1,
+  visaResource: "", // автопоиск адаптера UsbGpib V2 (VID 0x03EB, PID 0x2065)
   level: "x0.1",
   range: "AUTO",
   averages: 1,
