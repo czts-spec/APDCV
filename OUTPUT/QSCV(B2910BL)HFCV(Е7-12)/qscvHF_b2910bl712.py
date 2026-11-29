@@ -44,6 +44,9 @@
   python qscvHF_b2910bl712.py --demo DIR --hf  ... + совмещённый опыт QS+HF (Е7-12, CG,
                                          1 МГц): hf.csv (§11), acquisition с
                                          --derive-voltage, КОП-журнал Е7-12;
+  python qscvHF_b2910bl712.py --self-check  самопроверка таблиц: валидация, план
+                                         ветвей, безопасные операции — таблицы
+                                         ищут ошибки в себе и в программе;
   python qscvHF_b2910bl712.py --help       справка.
 
   ИНТЕРФЕЙС — ЕДИНЫЙ ДОКУМЕНТ ОПЫТА, НЕ ВКЛАДКИ (порт page.tsx v1.4.0):
@@ -64,6 +67,27 @@
   период шага, производная) или «шаг и скорость — входы» (проверка
   достижимости скорости). Вынос упирается в предел системы ±200 В
   (METHOD §12) — ограничивается (RAMP_GUARD_CLIPPED).
+
+  ДЕКЛАРАТИВНЫЕ ТАБЛИЦЫ И ПЛАН ВЕТВЕЙ С ЗАЩИТОЙ (v1.5.0, методика
+  phicore/ФIOS адаптирована: czts-spec/THz ENV/Qwen/lib/phicore — ФIOS,
+  Гольджи; простое копирование выгоды не даёт — другая задача):
+  * лестница if в валидации паспорта ЗАМЕНЕНА ТАБЛИЦЕЙ ValRow (область,
+    поле, операция, сообщение, условие): валидация — ПРОГОН ПО ТАБЛИЦЕ,
+    таблица самопроверяется (схема, дубли, покрытие полей dataclass,
+    контрольные точки операций) — таблица находит ошибки и в себе, и в
+    программе под её управлением (--self-check);
+  * ЦИКЛ НАПРАВЛЕНИЙ ЗАМЕНЁН ПЛАНОМ ВЕТВЕЙ С ЗАЩИТОЙ: семантика ветвей
+    (метки, точки входа/выхода, противоположность, цвета) — ДАННЫЕ
+    DIRECTION_TABLE, план — типизированные записи Branch с защитой
+    (границы рампы, вынос, предел системы); разворот рампы защитой —
+    ПОПРАВКА ПЛАНА amend_reversal по правилу таблицы, не inline-условия;
+    непрерывность и полнота плана проверяются самопроверкой;
+  * БЕЗОПАСНЫЕ ОПЕРАЦИИ (sdiv/smean): проверки деления на ноль и выхода
+    за шкалу — САМИ БЕЗОПАСНЫЕ ДЕЙСТВИЯ, не проверки перед действием;
+    0 и inf — математические абстракции: SMU и Е7-12 — физические
+    приборы, «ноль» — область меньше МЗР (замещение: число чуть меньше
+    МЗР и значительно больше 0, знак сохраняется), «inf» — ограничение
+    максимумом шкалы, nan — отказ по имени Refusal, не подстановка.
 
   ЗАЩИТА Е7-12 (ПРОБОЙ DUT) — ПРОГРАММНАЯ, ТОЛЬКО ПО ДАННЫМ SMU (v1.4.0):
   единственный датчик DC-утечки — B2910BL (Е7-12 утечку не видит в
@@ -112,7 +136,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 APP_TITLE = ("QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V (фемтофарады) "
              "+ ВЧ C-V (Е7-12) · единый документ опыта")
 
@@ -219,6 +243,259 @@ def fmt_scpi(x: float) -> str:
     if n.is_integer() and abs(n) < 1e15:
         return str(int(n))
     return s.replace("e", "E")
+
+
+# ============================== Безопасные операции ==============================
+# ============================== Физический ноль и отказ по имени ====================
+# (адаптация методики phicore/ФIOS: czts-spec/THz ENV/Qwen/lib/phicore)
+#
+# 0 и inf — МАТЕМАТИЧЕСКИЕ абстракции. SMU B2910BL и измеритель Е7-12 —
+# ФИЗИЧЕСКИЕ приборы: у каждого есть МЗР (младший значащий разряд шкалы) и
+# максимум шкалы. Потому для прибора:
+#   «ноль»    — ОБЛАСТЬ меньше МЗР: любое |x| < МЗР неотличимо от нуля;
+#               замена — число чуть меньше МЗР и значительно больше 0;
+#   «inf»     — оверрейндж: величина за максимумом шкалы заменяется
+#               максимумом с меткой провенанса (физическая «бесконечность»
+#               конечна);
+#   nan       — из этого вытекает: nan у прибора БЫТЬ НЕ МОЖЕТ (не из чего
+#               возникнуть: деления на точный ноль и inf-inf здесь нет);
+#               появление nan — отказ ПО ИМЕНИ, не правдоподобная подстановка.
+#
+# Отказ — ответ, а не сбой (первый принцип ФIOS): несведённое действие
+# получает ОТКАЗ `Refusal`, называющий операнды и причину; ноль — состояние
+# С ПРОВЕНАНСОМ: знак знаменателя не теряется (copysign), метка пишется в
+# flags шага. Методика адаптирована, не скопирована: там таблицы сводят
+# классы Ф-чисел, здесь — физика приборов и вычисление C = Q/ΔV.
+#
+# ДЕКЛАРАТИВНАЯ ТАБЛИЦА ШКАЛ: величина → (МЗР, максимум). Ниже — физические
+# шкалы опыта (B2910BL: ±200 В / разрешение 1 мкВ, диапазоны тока 10 нА…100 мА
+# с разрешением до 10 фА; Е7-12: 5 значащих разрядов). Встречная сверка таблицы
+# с константами приборов — в self_check_safeops.
+
+
+class Refusal(Exception):
+    """Отказ безопасной операции — ответ, а не сбой (адаптация Unresolved).
+
+    Несёт имя действия и явные записи операндов: отказ обязан называть,
+    ЧТО не сведено. Никогда не подменяется правдоподобным числом."""
+
+    def __init__(self, op: str, left: str, right: str = "", hint: str = ""):
+        self.op, self.left, self.right, self.hint = op, left, right, hint
+        msg = f"не сведено: {left} {op} {right}".rstrip()
+        if hint:
+            msg += f"; {hint}"
+        super().__init__(msg)
+
+
+@dataclass(frozen=True)
+class PhysScale:
+    """Физическая шкала величины: МЗР (граница нулевой области) и максимум
+    (граница «бесконечности»). Обе границы — свойства ПРИБОРА, не математики."""
+    lsb: float     # МЗР шкалы — ниже него область физического нуля
+    vmax: float    # максимум шкалы — физический предел «бесконечности»
+
+
+#: Таблица шкал: имя величины → (МЗР, максимум). Данные, не ветвления.
+#: B2910BL (User's Guide табл. 2-7): напряжение ±200 В / разрешение 1 мкВ;
+#: ток: диапазон 10 нА с МЗР 10 фА … 100 мА; Е7-12 — 5 разрядов индикации.
+PHYS_SCALES: Dict[str, PhysScale] = {
+    "V":        PhysScale(lsb=1e-6,   vmax=200.0),     # напряжение B2910BL (METHOD §12: ±200 В)
+    "I":        PhysScale(lsb=10e-15, vmax=100e-3),    # ток B2910BL (младший диапазон 10 нА)
+    "F":        PhysScale(lsb=1e-18,  vmax=1.0),       # ёмкость (фемтофарадная область…шкалы Е7-12)
+    "S":        PhysScale(lsb=1e-15,  vmax=1.0),       # проводимость (G Е7-12, 5 разрядов)
+    "C":        PhysScale(lsb=1e-21,  vmax=1e-2),      # заряд (Кл; фК-область QS)
+    "J":        PhysScale(lsb=1e-18,  vmax=1.0),       # энергия
+    "s":        PhysScale(lsb=1e-9,   vmax=1e5),       # время
+    "ohm":      PhysScale(lsb=1e-3,   vmax=1e12),      # сопротивление (вход Е7-12 20 кОм / изоляция)
+    "Hz":       PhysScale(lsb=1e-3,   vmax=1e7),       # частота (Е7-12: 1 МГц)
+    "V_per_s":  PhysScale(lsb=1e-9,   vmax=1e6),       # скорость рампы
+}
+
+#: доля МЗР, отделяющая замещение нуля от самого МЗР: замещение — число
+#: ЧУТЬ МЕНЬШЕ МЗР (не равно — иначе различимо прибором) и ЗНАЧИТЕЛЬНО
+#: больше 0. 1 − 2⁻¹⁰ ≈ 0.99902: меньше МЗР на ~0.1%, больше нуля на порядки.
+ZERO_FRACTION = 1.0 - 2.0 ** -10
+
+
+def zero_of(scale: PhysScale) -> float:
+    """Физический ноль шкалы: число чуть меньше МЗР и значительно больше 0.
+
+    Область |x| < МЗР для прибора — ноль; замещение берётся СНАРУЖИ области
+    снизу (чуть меньше МЗР), чтобы деление давало конечный результат, но
+    помнило, что знаменатель был в нулевой области (метка в flags)."""
+    return scale.lsb * ZERO_FRACTION
+
+
+def _phys(x: float, name: str) -> float:
+    """Пропуск операнда: nan — отказ по имени (у прибора nan не бывает)."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        raise Refusal("операнд", repr(x), name,
+                      hint="операнд не число")
+    x = float(x)
+    if math.isnan(x):
+        raise Refusal("nan", repr(x), name,
+                      hint="nan — математическая абстракция; SMU/Е7-12 — "
+                           "физические приборы, nan не выдают (нуль-область < МЗР "
+                           "и максимум шкалы закрыты построением)")
+    return x
+
+
+def sdiv(a: float, b: float, den_scale: str,
+         res_scale: Optional[str] = None,
+         note: Optional[List[str]] = None, where: str = "") -> float:
+    """Деление, безопасное ПО ПОСТРОЕНИЮ — не проверкой перед делением.
+
+    Проверки деления на ноль и выхода за шкалу записаны САМИМ БЕЗОПАСНЫМ
+    ДЕЙСТВИЕМ: нулевая область знаменателя (|b| < МЗР шкалы знаменателя)
+    замещается знаковым физическим нулём (знак ±0 сохраняется — ноль с
+    провенансом), частное за максимумом шкалы результата ограничивается
+    (физическая бесконечность конечна). Метки пишутся в note (список
+    flags шага), провенанс не теряется.
+
+    den_scale — шкала ЗНАМЕНАТЕЛЯ (нулевая область), res_scale — шкала
+    РЕЗУЛЬТАТА (ограничение; по умолчанию — та же); nan операндов —
+    отказ Refusal. Пример: C = Q/ΔV — sdiv(q, dv, "V", "F")."""
+    if den_scale not in PHYS_SCALES:
+        raise Refusal("деление", den_scale, "",
+                      hint=f"шкалы знаменателя {den_scale!r} нет в таблице PHYS_SCALES")
+    if res_scale is None:
+        res_scale = den_scale
+    elif res_scale not in PHYS_SCALES:
+        raise Refusal("деление", res_scale, "",
+                      hint=f"шкалы результата {res_scale!r} нет в таблице PHYS_SCALES")
+    dsc = PHYS_SCALES[den_scale]
+    rsc = PHYS_SCALES[res_scale]
+    a = _phys(a, "делимое")
+    b = _phys(b, "знаменатель")
+    b_eff = b
+    if abs(b) < dsc.lsb:
+        b_eff = math.copysign(zero_of(dsc), b)   # знак ±0 сохраняется
+        if note is not None:
+            tag = f"DIV_ZERO_REGION:{den_scale}" + (f"@{where}" if where else "")
+            if tag not in note:
+                note.append(tag)
+    q = a / b_eff
+    if abs(q) > rsc.vmax:
+        q = math.copysign(rsc.vmax, q)           # физический inf = максимум шкалы
+        if note is not None:
+            tag = f"OVERSCALE:{res_scale}" + (f"@{where}" if where else "")
+            if tag not in note:
+                note.append(tag)
+    return q
+
+
+def smean(xs: Sequence[float], note: Optional[List[str]] = None,
+          where: str = "") -> float:
+    """Среднее, безопасное по построению: пустой ряд и nan-члены — отказ по
+    имени (среднее «ничего» — не ноль, а несведённое действие)."""
+    xs = list(xs)
+    if not xs:
+        raise Refusal("среднее", "пустой ряд", where,
+                      hint="среднее пустого ряда не сведено")
+    acc = 0.0
+    for x in xs:
+        acc += _phys(x, "член ряда")
+    return acc / len(xs)
+
+
+def self_check_safeops(deep: bool = False) -> List[str]:
+    """Самопроверка безопасных операций ВСТРЕЧНОЙ дорогой (ось самоприменения).
+
+    `[вычислено здесь]` (1) замещение нуля: zero_of чуть меньше МЗР и
+    значительно больше 0 — сверка границ с самим определением МЗР шкалы;
+    (2) встречный счёт: sdiv с знаменателем в нулевой области равен делению
+    на знаковый физический ноль ДО МЗРНЫХ ПОДМЕН (иначе подмена не
+    нейтральна), метка DIV_ZERO_REGION пишется, знак знаменателя не
+    теряется (±0 → ±eps); (3) ограничение: частное за максимумом шкалы
+    сходится к максимуму с меткой OVERSCALE; (4) отказы по договору:
+    nan-операнд и пустой ряд — Refusal с именем «nan»/«пустой», а не
+    правдоподобное число; (5) таблица шкал против констант приборов —
+    ВСТРЕЧНАЯ декларация (сверка с SYSTEM_V_LIMIT_V и МЗР диапазонов тока
+    B2910BL ниже по файлу). Возвращает список находок; исключений не бросит.
+    """
+    out: List[str] = []
+    # (1) замещение нуля — границы области
+    for name, sc in PHYS_SCALES.items():
+        eps = zero_of(sc)
+        if not (0.0 < eps < sc.lsb):
+            out.append(f"шкала {name}: замещение нуля {eps} не внутри (0, МЗР)")
+        if eps < sc.lsb * 0.99:
+            out.append(f"шкала {name}: замещение {eps} не «чуть меньше» МЗР "
+                       f"{sc.lsb} (значительно меньше — другая величина)")
+        if not sc.lsb > 0 or not sc.vmax > sc.lsb:
+            out.append(f"шкала {name}: МЗР/максимум не согласованы ({sc})")
+    # (2) встречный счёт (без ограничения частного — контрольные точки ниже)
+    try:
+        sc = PHYS_SCALES["V"]
+        eps = zero_of(sc)
+        for a, b in ((1e-5, 0.0), (2e-5, -0.0), (1e-9, 1e-7)):
+            note: List[str] = []
+            got = sdiv(a, b, "V", note=note)
+            want = a / math.copysign(eps, b)
+            if got != want:
+                out.append(f"sdiv({a}, {b}) = {got} ≠ встречному {want}")
+            if not any(t.startswith("DIV_ZERO_REGION") for t in note):
+                out.append(f"sdiv({a}, {b}) не пометил нулевую область")
+            # знак знаменателя не теряется: +a / −0 обязан уйти в минус
+            if b == 0.0 and math.copysign(1.0, b) < 0 and got >= 0:
+                out.append(f"sdiv({a}, {b}): знак −0 потерян (итог {got} ≥ 0)")
+        # разные шкалы знаменателя и результата: C = Q/ΔV — знаменатель V,
+        # результат F; нулевая область метится шкалой знаменателя
+        note = []
+        got = sdiv(1e-12, 0.0, "V", "F", note)
+        if got != 1e-12 / zero_of(PHYS_SCALES["V"]):
+            out.append(f"sdiv с разными шкалами изменил частное: {got}")
+        if not any(t.startswith("DIV_ZERO_REGION:V") for t in note):
+            out.append("sdiv с разными шкалами не пометил нулевую область знаменателя")
+    except Exception as e:                                       # noqa: BLE001
+        out.append(f"встречный счёт sdiv упал: {type(e).__name__}: {e}")
+    # нормальное деление не оставляет меток и не подменяет знаменатель
+    try:
+        note = []
+        if sdiv(1.0, 0.5, "V", note=note) != 2.0 or note:
+            out.append("sdiv на здоровом знаменателе подменил результат или пометил метку")
+    except Exception as e:                                       # noqa: BLE001
+        out.append(f"sdiv на здоровом знаменателе отказал: {type(e).__name__}: {e}")
+    # (3) ограничение частного
+    try:
+        note = []
+        got = sdiv(1.0, zero_of(PHYS_SCALES["V"]), "V", note=note)
+        if got != PHYS_SCALES["V"].vmax or "OVERSCALE:V" not in note:
+            out.append(f"частное за шкалой не ограничено/не помечено: {got}, {note}")
+    except Exception as e:                                       # noqa: BLE001
+        out.append(f"ограничение частного упало: {type(e).__name__}: {e}")
+    # (4) отказы по договору
+    for args, word in ((((float("nan")), 1.0, "V"), "nan"),
+                       ((1.0, float("nan"), "V"), "nan"),
+                       ((1.0, 2.0, "нет_шкалы"), "шкалы"),
+                       (tuple(), "пустой")):
+        try:
+            if word == "пустой":
+                smean([])
+            else:
+                sdiv(*args)
+            out.append(f"безопасная операция {args} не отказала, хотя обязана")
+        except Refusal as e:
+            if word not in str(e):
+                out.append(f"отказ не называет «{word}»: {e}")
+        except Exception as e:                                   # noqa: BLE001
+            out.append(f"отказ чужим исключением {type(e).__name__}, не Refusal")
+    # (5) встречная сверка таблицы шкал с константами приборов (другая декларация)
+    if PHYS_SCALES["V"].vmax != SYSTEM_V_LIMIT_V:
+        out.append(f"таблица шкал: максимум V {PHYS_SCALES['V'].vmax} ≠ "
+                   f"пределу системы SYSTEM_V_LIMIT_V {SYSTEM_V_LIMIT_V}")
+    if PHYS_SCALES["I"].lsb != CURRENT_RANGE_RESOLUTIONS[CURRENT_RANGES[0]]:
+        out.append("таблица шкал: МЗР тока ≠ разрешению младшего диапазона B2910BL")
+    if not deep:
+        return out
+    for name in PHYS_SCALES:                                     # каждая шкала жива
+        try:
+            sdiv(1.0, 2.0 * PHYS_SCALES[name].lsb, name)
+        except Exception as e:                                   # noqa: BLE001
+            out.append(f"шкала {name}: sdiv на здоровом знаменателе отказал: "
+                       f"{type(e).__name__}: {e}")
+    return out
+
 
 # ============================== Типы (порт types.ts) ==============================
 
@@ -1027,11 +1304,14 @@ def build_ramp_plan(cfg: MeasurementConfig, schedule_period_s: float) -> RampPla
         if not (v_step > 0):
             raise ValueError("Скорость × период шага даёт неположительный ΔV — увеличьте скорость")
     else:
-        # ΔV и скорость — входы; требуемый период = ΔV/скорость.
+        # ΔV и скорость — входы; требуемый период = ΔV/скорость — БЕЗОПАСНОЕ
+        # ДЕЛЕНИЕ ПО ПОСТРОЕНИЮ (v1.5.0): скорость в нулевой области шкалы
+        # замещается физическим нулём (чуть меньше МЗР), период ограничен
+        # максимумом шкалы времени.
         v_step = cfg.vStep_V
         if not (v_step > 0):
             raise ValueError("Режим «шаг и скорость»: vStep_V должен быть > 0")
-        desired_period = v_step / rate
+        desired_period = sdiv(v_step, rate, "V_per_s", "s")
         step_period = max(schedule_period_s, desired_period)
         rate_achieved = desired_period >= schedule_period_s * (1 - 1e-12)
     # Выравнивание шага: отчётный участок [V_нач, V_кон] делится на ЦЕЛОЕ число
@@ -1056,7 +1336,9 @@ def build_ramp_plan(cfg: MeasurementConfig, schedule_period_s: float) -> RampPla
         guardSteps=g, reportedLow_V=low, reportedHigh_V=high,
         physicalLow_V=phys_low, physicalHigh_V=phys_high,
         clippedLow=clipped_low, clippedHigh=clipped_high,
-        requestedRate_V_per_s=rate, achievedRate_V_per_s=v_step / step_period,
+        requestedRate_V_per_s=rate,
+        # фактическая скорость ΔV/период — безопасное деление по построению
+        achievedRate_V_per_s=sdiv(v_step, step_period, "s", "V_per_s"),
         rateAchieved=rate_achieved,
     )
 
@@ -1256,33 +1538,887 @@ def window_past_onset(v_mid_v: float, v_onset_ref_v: Optional[float],
     return (v_mid_v - v_onset_ref_v) * travel_dir >= window_steps * v_step_v - 1e-12
 
 
+# ============================== Таблица валидации ==============================
+# ============================== (замена лестницы if; методика ФIOS адаптирована) ==
+#
+# Лестница if — путь в бесконечные ошибки и их исправление: каждая новая
+# проверка — новое ветвление, порядок ветвлений — скрытая часть контракта,
+# и «запутанное выражение» из вложенных условий не читается. Выход прост:
+# ДЕКЛАРАТИВНАЯ ТАБЛИЦА. Строка = (область, поле, операция, сообщение,
+# условие применимости). Валидация — ПРОГОН ПО ТАБЛИЦЕ: один цикл, ни одного
+# ветвления по полям в коде. Таблица способна найти ошибки И В СЕБЕ (сборка
+# падает на противоречии и неизвестной операции; самопроверка ловит поля,
+# которых нет в dataclass, пустые сообщения, дыры покрытия), И В ПРОГРАММЕ
+# ПОД ЕЁ УПРАВЛЕНИЕМ: каждое числовое поле паспорта обязано быть покрыто
+# строкой — новое поле dataclass без строки валидации всплывает поимённо
+# самопроверкой (--self-check). Контрольные точки операций — встречная
+# дорога: операция, принимающая заведомо больное значение или отвергающая
+# заведомо здоровое, найдена по имени.
+#
+# Условие применимости `when` — имя предиката по объекту области: какие
+# строки действуют — тоже данные, не ветвления. Операции вида «check:*» —
+# воркеры, которым разрешено смотреть весь объект области (значение-
+# зависимые случаи не живут в таблице полей — как post_check у ФIOS):
+# межполевые проверки (vEnd ≠ vStart, апертура ≤ периода триггера).
+
+@dataclass(frozen=True)
+class ValRow:
+    """Строка таблицы валидации: область → поле → операция → сообщение.
+
+    when — имя условия применимости (WHEN_OPS) или "" (действует всегда).
+    Пустое поле — объектная проверка check:* (поле не одно, сообщение
+    собирает воркер)."""
+    scope: str
+    field: str
+    op: str
+    message: str
+    when: str = ""
+
+
+def _val_is_num(x: object) -> bool:
+    """Число для таблицы валидации: bool — НЕ число (true/false — не величина)."""
+    return isinstance(x, (int, float)) and not isinstance(x, bool) \
+        and math.isfinite(x)
+
+
+def _op_finite_number(x, _args):
+    return _val_is_num(x)
+
+
+def _op_positive(x, _args):
+    return _val_is_num(x) and x > 0
+
+
+def _op_non_negative(x, _args):
+    return _val_is_num(x) and x >= 0
+
+
+def _op_at_least(x, args):
+    return _val_is_num(x) and x >= args[0]
+
+
+def _op_int_at_least(x, args):
+    return isinstance(x, int) and not isinstance(x, bool) and x >= args[0]
+
+
+def _op_int_range(x, args):
+    return (isinstance(x, int) and not isinstance(x, bool)
+            and args[0] <= x <= args[1])
+
+
+def _op_one_of(x, args):
+    return x in args
+
+
+def _op_interval(x, args):
+    return _val_is_num(x) and args[0] <= x <= args[1]
+
+
+def _op_no_spaces(x, _args):
+    """Строка без ПРОБЕЛОВ; обрамляющие пробелы стерпимы (как прежняя
+    проверка: strip() до контроля)."""
+    if not isinstance(x, str):
+        return False
+    return not any(ch.isspace() for ch in x.strip())
+
+
+def _op_e712_range(x, _args):
+    """Предел Е7-12 — ключ таблицы кодов прибора (встречная декларация:
+    строка валидации и E712_RANGE_CODES сверяются самопроверкой).
+    bool — НЕ предел (True == 1 в Python — ловушка равенства, не диапазон)."""
+    if isinstance(x, bool):
+        return False
+    return x in E712_RANGE_KEYS
+
+
+#: Реестр операций: имя → воркер (значение, аргументы) → исправность.
+#: Индекс НЕ вычисляет ничего сложнее предиката — межполевые проверки
+#: живут в CHECK_WORKERS (ниже), как post_check у ФIOS.
+VAL_OPS = {
+    "finiteNumber": _op_finite_number,
+    "positive": _op_positive,
+    "nonNegative": _op_non_negative,
+    "atLeast": _op_at_least,
+    "intAtLeast": _op_int_at_least,
+    "intRange": _op_int_range,
+    "oneOf": _op_one_of,
+    "interval": _op_interval,
+    "noSpaces": _op_no_spaces,
+    "e712Range": _op_e712_range,
+}
+
+#: Спецификации аргументов операций: имя → типы (разбор при СБОРКЕ таблицы —
+#: кривой аргумент ловится падением сборки, не в рантайме); «+» — один и более.
+VAL_OP_ARGS = {
+    "finiteNumber": (), "positive": (), "nonNegative": (),
+    "atLeast": ("number",), "intAtLeast": ("int",),
+    "intRange": ("int", "int"), "oneOf": ("str", "+"),
+    "interval": ("number", "number"), "noSpaces": (), "e712Range": (),
+}
+
+_ARG_PARSERS = {
+    "number": (lambda s: float(s)),
+    "int": (lambda s: int(s)),
+    "str": (lambda s: s),
+}
+
+
+def _parse_val_op(op: str) -> Tuple[str, Tuple[object, ...]]:
+    """«atLeast:3» → («atLeast», (3.0,)); имя без аргументов — ().
+
+    Спецификация аргументов — в VAL_OP_ARGS: точное число либо «+»
+    (один и более). Кривой аргумент ловится ЗДЕСЬ, при сборке таблицы,
+    не в рантайме."""
+    name, _, arg_s = op.partition(":")
+    if name not in VAL_OPS:
+        raise ValueError(f"таблица валидации: неизвестная операция {op!r}")
+    specs = VAL_OP_ARGS[name]
+    parts = arg_s.split("|") if arg_s else []
+    variadic = bool(specs) and specs[-1] == "+"
+    if variadic:
+        base = list(specs[:-1])
+        repeat = base[-1] if base else "str"
+        spec_list = base + [repeat] * max(0, len(parts) - len(base))
+    else:
+        spec_list = list(specs)
+    if len(parts) != len(spec_list):
+        want = (f"не менее {len(base) if variadic else len(spec_list)} "
+                if variadic else f"ровно {len(spec_list)} ")
+        raise ValueError(f"таблица валидации: операция {op!r} требует "
+                         f"{want}аргументов, получено {len(parts)}")
+    if not specs and parts:
+        raise ValueError(f"таблица валидации: операция {name!r} не принимает аргументы")
+    args = tuple(_ARG_PARSERS[s](p) for p, s in zip(parts, spec_list))
+    return name, args
+
+
+# ------------------------------ условия применимости ------------------------------
+
+def _when_if_fixed_range(cfg):
+    return cfg.iRangeMode == "fixed"
+
+
+def _when_if_proto_b(cfg):
+    return cfg.protocol == "aperture_charge"
+
+
+def _when_if_proto_a(cfg):
+    return cfg.protocol != "aperture_charge"
+
+
+def _when_if_gap_model(cfg):
+    return cfg.gapMode == "model"
+
+
+def _when_if_gap_bound(cfg):
+    return cfg.gapMode == "bound"
+
+
+#: Реестр условий: имя → предикат по объекту области (применимость — данные).
+WHEN_OPS = {
+    "ifFixedRange": _when_if_fixed_range,
+    "ifProtoB": _when_if_proto_b,
+    "ifProtoA": _when_if_proto_a,
+    "ifGapModel": _when_if_gap_model,
+    "ifGapBound": _when_if_gap_bound,
+}
+
+
+# ------------------------------ межполевые воркеры (check:*) -----------------------
+
+def _check_v_end_differs_start(cfg):
+    if cfg.vEnd_V == cfg.vStart_V:
+        return "vEnd_V не должен совпадать с vStart_V"
+    return None
+
+
+def _check_proto_b_aperture(cfg):
+    aperture = aperture_from_config(cfg)
+    if aperture > cfg.trigInterval_s:
+        return (f"Длительность апертуры ({aperture:.6g} с) превышает период триггера "
+                f"({cfg.trigInterval_s:.6g} с): уменьшите апертуру или увеличьте интервал")
+    return None
+
+
+def _check_proto_b_uncertainty(cfg):
+    if cfg.uIOffset_A <= 0 and cfg.uIGainRel <= 0:
+        return ("Для протокола B требуется положительная неопределённость тока "
+                "(uIOffset_A или uIGainRel)")
+    return None
+
+
+def _check_proto_a_acq_fits(cfg):
+    aperture = aperture_from_config(cfg)
+    if cfg.acqDelay_s + aperture > cfg.trigInterval_s:
+        return ("Протокол A: апертура должна укладываться в период ступени "
+                "(acqDelay + апертура ≤ trigInterval)")
+    return None
+
+
+def _check_proto_a_tran_fits(cfg):
+    if cfg.tranDelay_s + cfg.tranTime_s > cfg.trigInterval_s:
+        return ("Протокол A: переход источника должен завершаться внутри периода ступени")
+    return None
+
+
+def _check_gap_model_needs_fit(cfg):
+    if cfg.gapMode == "model" and cfg.fitModel == "none":
+        return "Коррекция пропусков по модели требует fitModel = exp1 или exp2"
+    return None
+
+
+def _check_directions_non_empty(cfg):
+    if not cfg.directions:
+        return "directions: укажите хотя бы одно направление (forward/reverse)"
+    return None
+
+
+def _check_directions_no_duplicates(cfg):
+    if len(set(cfg.directions)) != len(cfg.directions):
+        return "directions: дубликаты направлений"
+    return None
+
+
+def _check_directions_allowed(cfg):
+    for d in cfg.directions:
+        if d not in DIRECTION_NAMES:
+            return f"directions: недопустимое направление «{d}»"
+    return None
+
+
+def _check_detector_window_for_order(det):
+    if (not isinstance(det.windowSteps, int) or isinstance(det.windowSteps, bool)
+            or det.windowSteps < det.order + 2 or det.windowSteps > 12):
+        return (f"Причинное окно детектора — целое {det.order + 2}..12 шагов "
+                "(σ(a_p) требует минимум порядок+2 точек)")
+    return None
+
+
+#: Межполевые воркеры: имя → (объект области) → сообщение-находка | None.
+CHECK_WORKERS = {
+    "check:vEndDiffersStart": _check_v_end_differs_start,
+    "check:protoBAperture": _check_proto_b_aperture,
+    "check:protoBUncertainty": _check_proto_b_uncertainty,
+    "check:protoAAcqFits": _check_proto_a_acq_fits,
+    "check:protoATranFits": _check_proto_a_tran_fits,
+    "check:gapModelNeedsFit": _check_gap_model_needs_fit,
+    "check:directionsNonEmpty": _check_directions_non_empty,
+    "check:directionsNoDuplicates": _check_directions_no_duplicates,
+    "check:directionsAllowed": _check_directions_allowed,
+    "check:detectorWindowForOrder": _check_detector_window_for_order,
+}
+
+
+# ------------------------------ строки таблицы ------------------------------------
+# Порядок строк = порядок проверок (протокол прежнего поведения сохранён):
+# конечность чисел → структура (cycles, directions) → величины → режимные
+# условия (ifFixedRange, ifProtoA/B, ifGapModel/Bound). Сообщения — прежние.
+
+#: Числовые поля паспорта программы (§5) — конечность каждого — строка таблицы.
+NUMERIC_CONFIG_FIELDS = [
+    "vStart_V", "vEnd_V", "vStep_V", "iCompliance_A", "iRange_A", "nplc", "aperture_s",
+    "lineFreq_Hz", "trigInterval_s", "trigCount", "tranDelay_s", "acqDelay_s", "tranTime_s",
+    "preBias_V", "preBiasDuration_s", "settleDIdt_A_s", "tailPoints", "tailLimit_A",
+    "slopeLimit_A_s", "kFactor", "convergencePct", "gapCurrentBound_A", "uCurrentCommon_A",
+    "uLeakCommon_A", "uClockRel", "uDv_V", "uIOffset_A", "uIGainRel", "iOffset_A",
+]
+
+_FINITE_MSG = "Нечисловое значение поля {field}"
+
+VAL_ROWS: Tuple[ValRow, ...] = tuple(
+    [ValRow("config", f, "finiteNumber", _FINITE_MSG)
+     for f in NUMERIC_CONFIG_FIELDS]
+    + [
+        # ---- структура паспорта (§5) ----
+        ValRow("config", "cycles", "intAtLeast:1", "cycles должен быть целым ≥ 1"),
+        ValRow("config", "directions", "check:directionsNonEmpty", ""),
+        ValRow("config", "directions", "check:directionsNoDuplicates", ""),
+        ValRow("config", "directions", "check:directionsAllowed", ""),
+        # ---- величины (§5) ----
+        ValRow("config", "vStep_V", "positive", "Шаг напряжения vStep_V должен быть > 0"),
+        ValRow("config", "vEnd_V", "check:vEndDiffersStart", ""),
+        ValRow("config", "lineFreq_Hz", "positive", "Частота сети lineFreq_Hz должна быть > 0"),
+        ValRow("config", "iCompliance_A", "positive", "Комплаенс iCompliance_A должен быть > 0"),
+        ValRow("config", "iRange_A", "positive",
+               "Фиксированный диапазон iRange_A должен быть > 0", "ifFixedRange"),
+        ValRow("config", "trigInterval_s", "positive", "Период триггера trigInterval_s должен быть > 0"),
+        ValRow("config", "tranDelay_s", "nonNegative", "Задержка источника tranDelay_s должна быть ≥ 0"),
+        ValRow("config", "acqDelay_s", "nonNegative", "Задержка измерения acqDelay_s должна быть ≥ 0"),
+        ValRow("config", "tranTime_s", "positive", "Длительность перехода источника tranTime_s должна быть > 0"),
+        ValRow("config", "preBiasDuration_s", "nonNegative", "Длительность подготовки preBiasDuration_s должна быть ≥ 0"),
+        ValRow("config", "tailPoints", "atLeast:3", "tailPoints должен быть ≥ 3"),
+        ValRow("config", "tailLimit_A", "positive", "Допуск хвоста tailLimit_A должен быть > 0"),
+        ValRow("config", "slopeLimit_A_s", "positive", "Допуск наклона slopeLimit_A_s должен быть > 0"),
+        ValRow("config", "kFactor", "positive", "Коэффициент k должен быть > 0"),
+        # ---- неопределённости (§12) ----
+        ValRow("config", "uCurrentCommon_A", "nonNegative", "Неопределённости не могут быть отрицательными"),
+        ValRow("config", "uLeakCommon_A", "nonNegative", "Неопределённости не могут быть отрицательными"),
+        ValRow("config", "uClockRel", "nonNegative", "Неопределённости не могут быть отрицательными"),
+        ValRow("config", "uDv_V", "nonNegative", "Неопределённости не могут быть отрицательными"),
+        ValRow("config", "uIOffset_A", "nonNegative", "Неопределённости не могут быть отрицательными"),
+        ValRow("config", "uIGainRel", "nonNegative", "Неопределённости не могут быть отрицательными"),
+        # ---- режимные условия ----
+        ValRow("config", "fitModel", "check:gapModelNeedsFit", "", "ifGapModel"),
+        ValRow("config", "gapCurrentBound_A", "positive",
+               "Режим пропусков bound требует gapCurrentBound_A > 0", "ifGapBound"),
+        ValRow("config", "trigCount", "atLeast:8",
+               "Протокол B (aperture_charge) требует trigCount ≥ 8 окон на шаг (анализ хвоста)",
+               "ifProtoB"),
+        ValRow("config", "", "check:protoBAperture", "", "ifProtoB"),
+        ValRow("config", "", "check:protoBUncertainty", "", "ifProtoB"),
+        ValRow("config", "", "check:protoAAcqFits", "", "ifProtoA"),
+        ValRow("config", "", "check:protoATranFits", "", "ifProtoA"),
+        # ---- рампа (RampConfig) ----
+        ValRow("ramp", "mode", "oneOf:rate|step",
+               "Режим рампы: «rate» (скорость — вход) или «step» (шаг и скорость — входы)"),
+        ValRow("ramp", "rate_V_per_s", "positive", "Скорость рампы должна быть > 0 В/с"),
+        ValRow("ramp", "guardSteps", "intRange:0|10",
+               "Вынос рампы guardSteps — целое 0..10 шагов (типично 3–4)"),
+        # ---- детектор защиты (DetectorConfig) ----
+        ValRow("detector", "order", "intRange:2|3", "Порядок производной детектора: 2 или 3"),
+        ValRow("detector", "windowSteps", "check:detectorWindowForOrder", ""),
+        ValRow("detector", "significance_k", "positive", "Порог значимости детектора k должен быть > 0"),
+        ValRow("detector", "confirmWindows", "intRange:1|4",
+               "Подтверждение детектора — целое 1..4 окон подряд"),
+        # ---- паспорт Е7-12 (E712Config) ----
+        ValRow("e712", "gpibAddr", "intRange:1|30", "КОП-адрес Е7-12 должен быть целым 1..30"),
+        ValRow("e712", "visaResource", "noSpaces",
+               "VISA-ресурс Е7-12 — строка без пробелов (пусто = автопоиск адаптера UsbGpib V2); "
+               "это собственный ресурс Е7-12, а не ресурс SMU B2910BL"),
+        ValRow("e712", "level", "oneOf:x0.1|x1", "Уровень Е7-12: x0.1 или x1"),
+        ValRow("e712", "range", "e712Range", "Предел Е7-12: AUTO или 1..5"),
+        ValRow("e712", "averages", "intRange:1|100", "Усреднение Е7-12: целое 1..100"),
+        ValRow("e712", "cycleTime_s", "interval:0.05|5",
+               "Время цикла Е7-12 должно быть 0.05…5 с (паспорт 0.15…0.5 с)"),
+        ValRow("e712", "timeBoundS_s", "nonNegative", "Граница синхронизации timeBoundS_s >= 0"),
+        ValRow("e712", "vacRms_V", "positive", "Vac на DUT должен быть > 0"),
+        ValRow("e712", "rBias_ohm", "nonNegative", "rBias_ohm >= 0 (0 = без реконструкции V_DUT)"),
+        ValRow("e712", "uC_rel", "nonNegative", "Неопределённости Е7-12 не могут быть отрицательными"),
+        ValRow("e712", "uGAbs_S", "nonNegative", "Неопределённости Е7-12 не могут быть отрицательными"),
+    ])
+
+#: Области таблицы: имя → dataclass (для самопроверки полей и покрытия).
+VAL_SCOPES: Dict[str, type] = {
+    "config": MeasurementConfig,
+    "ramp": RampConfig,
+    "detector": DetectorConfig,
+    "e712": E712Config,
+}
+
+#: Поля БЕЗ числовых строк — объявлены с причиной (строки-режимы, булевы
+#: флаги, вложенные объекты, заголовок): самопроверка сверяет, что список
+#: НЕ ЛЖЁТ (числовое поле в этом списке — находка).
+VAL_NOT_NUMERIC: Dict[Tuple[str, str], str] = {
+    ("config", "name"): "заголовок опыта — строка",
+    ("config", "protocol"): "имя протокола — строка",
+    ("config", "directions"): "список имён направлений — отдельные check-строки",
+    ("config", "ramp"): "вложенная конфигурация рампы — своя область",
+    ("config", "protection"): "вложенная конфигурация защиты — своя область",
+    ("config", "iRangeMode"): "имя режима диапазона — строка",
+    ("config", "speedMode"): "имя скорости интегрирования — строка",
+    ("config", "apertureMode"): "имя режима апертуры — строка",
+    ("config", "backgroundMode"): "имя режима фона — строка",
+    ("config", "gapMode"): "имя режима пропусков — строка",
+    ("config", "fitModel"): "имя модели подгонки — строка",
+    ("config", "stopOnTailFail"): "булев флаг",
+    ("config", "autozero"): "булев флаг (задаётся SCPI отдельно)",
+    ("config", "outputFilter"): "булев флаг (задаётся SCPI отдельно)",
+}
+
+
+def _build_val_table(rows: Sequence[ValRow]) -> Dict[Tuple[str, str, str, str], ValRow]:
+    """Сборка таблицы — падает на противоречии/неизвестном имени: таблица
+    сама ловит ошибку составителя ДО рантайма (первый принцип ФIOS)."""
+    table: Dict[Tuple[str, str, str, str], ValRow] = {}
+    for r in rows:
+        if r.scope not in VAL_SCOPES:
+            raise ValueError(f"таблица валидации: неизвестная область {r.scope!r}")
+        if r.when and r.when not in WHEN_OPS:
+            raise ValueError(f"таблица валидации: неизвестное условие {r.when!r} "
+                             f"({r.scope}.{r.field})")
+        if r.op.startswith("check:"):
+            if r.op not in CHECK_WORKERS:
+                raise ValueError(f"таблица валидации: неизвестный воркер {r.op!r}")
+        else:
+            _parse_val_op(r.op)          # разбор + сверка аргументов — при сборке
+        key = (r.scope, r.field, r.when, r.op)
+        if key in table:
+            raise ValueError(f"противоречие таблицы валидации: строка {key} задана дважды")
+        table[key] = r
+    return table
+
+
+VAL_TABLE = _build_val_table(VAL_ROWS)
+
+
+def table_validate(obj: object, scopes: Sequence[str]) -> None:
+    """Прогон таблицы валидации по областям: НИ ОДНОГО ветвления по полям.
+
+    Строка действует, если её условие (when) истинно по объекту области.
+    Нарушение — ValueError с сообщением строки (шаблон {field} подставляет
+    имя поля). Воркеры check:* возвращают сообщение-находку или None."""
+    for r in VAL_ROWS:
+        if r.scope not in scopes:
+            continue
+        if r.when and not WHEN_OPS[r.when](obj):
+            continue
+        if r.op.startswith("check:"):
+            finding = CHECK_WORKERS[r.op](obj)
+            if finding is not None:
+                raise ValueError(finding)
+            continue
+        value = getattr(obj, r.field) if r.field else None
+        op_name, args = _parse_val_op(r.op)
+        if not VAL_OPS[op_name](value, args):
+            raise ValueError(r.message.format(field=r.field, value=value))
+
+
 def validate_ramp_protection(cfg: MeasurementConfig) -> None:
-    """Валидация рампы и защиты. Бросает ValueError с русским сообщением."""
+    """Валидация рампы и защиты — ПРОГОН ПО ТАБЛИЦЕ (бросает ValueError)."""
     if cfg is None:
         raise ValueError("Некорректный паспорт программы")
     if cfg.ramp is None:
         raise ValueError("Некорректная конфигурация рампы")
-    r = cfg.ramp
-    if r.mode not in ("rate", "step"):
-        raise ValueError("Режим рампы: «rate» (скорость — вход) или «step» (шаг и скорость — входы)")
-    if not (r.rate_V_per_s > 0):
-        raise ValueError("Скорость рампы должна быть > 0 В/с")
-    if not isinstance(r.guardSteps, int) or r.guardSteps < 0 or r.guardSteps > 10:
-        raise ValueError("Вынос рампы guardSteps — целое 0..10 шагов (типично 3–4)")
     if cfg.protection is None:
         raise ValueError("Некорректная конфигурация защиты")
-    d = cfg.protection.detector
-    if d is None:
+    if cfg.protection.detector is None:
         raise ValueError("Некорректная конфигурация детектора защиты")
-    if d.order not in (2, 3):
-        raise ValueError("Порядок производной детектора: 2 или 3")
-    if not isinstance(d.windowSteps, int) or d.windowSteps < d.order + 2 or d.windowSteps > 12:
-        raise ValueError(f"Причинное окно детектора — целое {d.order + 2}..12 шагов "
-                         "(σ(a_p) требует минимум порядок+2 точек)")
-    if not (d.significance_k > 0):
-        raise ValueError("Порог значимости детектора k должен быть > 0")
-    if not isinstance(d.confirmWindows, int) or d.confirmWindows < 1 or d.confirmWindows > 4:
-        raise ValueError("Подтверждение детектора — целое 1..4 окон подряд")
+    table_validate(cfg.ramp, ("ramp",))
+    table_validate(cfg.protection.detector, ("detector",))
+
+
+def val_coverage() -> Dict[str, Dict[str, int]]:
+    """Аудит покрытия: строки/покрытые поля/дыры по областям (зеро-инструмент:
+    неполнота объявляется числом, а не молчанием)."""
+    out: Dict[str, Dict[str, int]] = {}
+    for scope, cls in VAL_SCOPES.items():
+        rows = [r for r in VAL_ROWS if r.scope == scope]
+        covered = {r.field for r in rows if r.field}
+        holes = sorted(set(getattr(cls, "__dataclass_fields__", {}).keys()) - covered
+                       - {f for (s, f) in VAL_NOT_NUMERIC if s == scope})
+        out[scope] = {"строк": len(rows), "полей_покрыто": len(covered), "дыр": len(holes)}
+    return out
+
+
+#: Контрольные точки операций (встречная дорога): заведомо здоровые и
+#: заведомо больные значения. Операция, не различающая их, найдена по имени.
+VAL_CONTROL_POINTS = {
+    "finiteNumber": ([0, -1, 0.5, 1e-12], [None, "x", float("nan"), float("inf"), True]),
+    "positive": ([1e-12, 0.1, 7], [0, -1e-9, float("nan"), None, "x", True]),
+    "nonNegative": ([0, 1e-12, 3], [-1e-9, float("nan"), None, "x", True]),
+    "atLeast": ([3.0, 4, 1e6], [2.9999, float("nan"), None]),
+    "intAtLeast": ([1, 2, 100], [0, -1, True, 1.5, "3", None]),
+    "intRange": ([0, 10, 5], [-1, 11, 3.5, True, "5", None, float("nan")]),
+    "oneOf": (["rate", "step"], ["fast", "", None, 3]),
+    "interval": ([0.05, 5.0, 1.0], [0.0499, 5.001, float("nan"), None]),
+    "noSpaces": (["USB0::X::INSTR", ""], ["USB0 ::X", "a b", None, 3]),
+    "e712Range": (["AUTO", 1, 5], [0, 6, "auto", 2.5, True, None]),
+}
+
+
+def validation_self_check(deep: bool = False) -> List[str]:
+    """Самопроверка таблицы валидации — таблица ищет ошибки В СЕБЕ и В
+    ПРОГРАММЕ ПОД СВОИМ УПРАВЛЕНИЕМ.
+
+    `[вычислено здесь]` (1) СХЕМА: каждая строка называет существующие
+    область, поле, операцию и условие — поле сверяется с dataclass области
+    (поля нет — находка: таблица разошлась с программой); (2) ПОКРЫТИЕ:
+    каждое поле dataclass области покрыто строкой либо объявлено вне чисел
+    с причиной; объявление сверяется встречно — числовое (int/float)
+    ПОЛЕ в списке вне-чисел — находка (список лжёт); новое поле dataclass
+    без строки — дыра, найдена поимённо; (3) СООБЩЕНИЯ: пустое сообщение
+    допускается только у check-воркеров (сообщение собирает воркер);
+    (4) КОНТРОЛЬНЫЕ ТОЧКИ: каждая операция из таблицы прогоняется на
+    здоровых и больных точках — операция, принимающая больное или
+    отвергающая здоровое, найдена по имени; (5) ВСТРЕЧНАЯ СБОРКА:
+    таблица, собранная из строк заново, тождественна объявленной.
+    Возвращает список находок; исключений не бросает."""
+    out: List[str] = []
+    # (1) схема
+    for r in VAL_ROWS:
+        cls = VAL_SCOPES[r.scope]
+        fields = getattr(cls, "__dataclass_fields__", {})
+        if r.field and r.field not in fields:
+            out.append(f"строка {r.scope}.{r.field}: поля нет в dataclass {cls.__name__}")
+        if not r.field and not r.op.startswith("check:"):
+            out.append(f"строка {r.scope}.{r.op}: пустое поле допущено только у check-воркеров")
+    # (3) сообщения
+    for r in VAL_ROWS:
+        if not r.message and not r.op.startswith("check:"):
+            out.append(f"строка {r.scope}.{r.field} ({r.op}): немое сообщение")
+    # (2) покрытие — дыры и лживые объявления
+    for scope, cls in VAL_SCOPES.items():
+        fields = getattr(cls, "__dataclass_fields__", {})
+        # дыры: поле покрыто ЛЮБОЙ строкой (числовой или check-воркером) —
+        # воркер межполевой проверки — тоже покрытие;
+        covered_any = {r.field for r in VAL_ROWS
+                       if r.scope == scope and r.field}
+        # числовое покрытие — только НЕ-check-строки (для сверки объявлений
+        # вне-чисел: check-воркер может законно проверять и строковые поля)
+        covered_num = {r.field for r in VAL_ROWS
+                       if r.scope == scope and r.field and not r.op.startswith("check:")}
+        for f in fields:
+            if f in covered_any:
+                continue
+            if (scope, f) not in VAL_NOT_NUMERIC:
+                out.append(f"поле {scope}.{f} не покрыто строкой валидации "
+                           "и не объявлено вне чисел — таблица нашла дыру в программе")
+        for (s, f), reason in VAL_NOT_NUMERIC.items():
+            if s != scope:
+                continue
+            if f not in fields:
+                out.append(f"объявление вне-чисел {s}.{f}: поля нет в dataclass")
+            elif f in covered_num:
+                out.append(f"объявление вне-чисел {s}.{f} покрыто числовой строкой — "
+                           "объявление устарело")
+            elif fields[f].type in ("int", "float"):
+                out.append(f"объявление вне-чисел {s}.{f} лжёт: поле числовое "
+                           f"({fields[f].type}) без строки валидации ({reason})")
+    # (4) контрольные точки
+    used_ops = {r.op.split(":")[0] for r in VAL_ROWS if not r.op.startswith("check:")}
+    for op_name in sorted(used_ops):
+        if op_name not in VAL_CONTROL_POINTS:
+            out.append(f"операция {op_name!r} без контрольных точек")
+            continue
+        good, bad = VAL_CONTROL_POINTS[op_name]
+        sample_args: Tuple[object, ...] = ()
+        if op_name == "atLeast":
+            sample_args = (3.0,)
+        elif op_name == "intAtLeast":
+            sample_args = (1,)
+        elif op_name == "intRange":
+            sample_args = (0, 10)
+        elif op_name == "oneOf":
+            sample_args = ("rate", "step")
+        elif op_name == "interval":
+            sample_args = (0.05, 5.0)
+        for v in good:
+            if not VAL_OPS[op_name](v, sample_args):
+                out.append(f"операция {op_name!r} отвергает здоровое {v!r}")
+        for v in bad:
+            if VAL_OPS[op_name](v, sample_args):
+                out.append(f"операция {op_name!r} принимает больное {v!r}")
+    # контрольные точки unused-операций — встречная чистка
+    for op_name in VAL_CONTROL_POINTS:
+        if op_name not in used_ops:
+            out.append(f"контрольные точки {op_name!r} принадлежат неиспользуемой операции")
+    # (6) встречные декларации: строки таблицы против констант приборов
+    try:
+        level_row = next((r for r in VAL_ROWS
+                          if r.scope == "e712" and r.field == "level"), None)
+        if level_row is not None:
+            if set(_parse_val_op(level_row.op)[1]) != set(E712_LEVEL_CODES):
+                out.append("строка level ≠ ключам E712_LEVEL_CODES: две декларации разошлись")
+        if set(E712_RANGE_KEYS) != {"AUTO", 1, 2, 3, 4, 5}:
+            out.append("E712_RANGE_KEYS ≠ {AUTO, 1..5}: встречная декларация кодов разошлась")
+    except Exception as e:                                           # noqa: BLE001
+        out.append(f"встречные декларации не сверились: {type(e).__name__}: {e}")
+    if not deep:
+        # (5) встречная сборка
+        try:
+            rebuilt = _build_val_table(VAL_ROWS)
+            if set(rebuilt) != set(VAL_TABLE):
+                out.append("встречная сборка таблицы расходится с объявленной")
+        except Exception as e:                                       # noqa: BLE001
+            out.append(f"встречная сборка таблицы упала: {type(e).__name__}: {e}")
+        return out
+    # deep: воркеры check:* на контрольных паспортах (здоровый принимается)
+    try:
+        good_cfg = MeasurementConfig()
+        for r in VAL_ROWS:
+            if r.scope != "config" or not r.when:
+                continue
+            if WHEN_OPS[r.when](good_cfg) and r.op.startswith("check:"):
+                finding = CHECK_WORKERS[r.op](good_cfg)
+                if finding is not None:
+                    out.append(f"воркер {r.op} находит болезнь в здоровом паспорте: {finding}")
+        bad_det = DetectorConfig(order=2, windowSteps=3)   # < order+2 — больное окно
+        if _check_detector_window_for_order(bad_det) is None:
+            out.append("воркер detectorWindowForOrder пропустил больное окно 3 < 2+2")
+        bad_cfg = replace(MeasurementConfig(), vEnd_V=0.0, vStart_V=0.0)
+        if _check_v_end_differs_start(bad_cfg) is None:
+            out.append("воркер vEndDiffersStart пропустил vEnd == vStart")
+    except Exception as e:                                           # noqa: BLE001
+        out.append(f"глубокая проверка воркеров упала: {type(e).__name__}: {e}")
+    return out
+
+
+# ============================== План ветвей с защитой ==============================
+# ============================== (замена цикла направлений; методика ФIOS) ==========
+#
+# Прежний «цикл направлений» собирал ветви ИМПЕРАТИВНО: вложенные for по
+# циклам и направлениям, тернарники «fwd_from if direction == "forward"
+# else rev_from» в трёх местах (движок, разворот защиты, генератор SCPI)
+# и словари-записи без типов. Это запутанное выражение — путь в бесконечные
+# ошибки: каждая новая ветка судьбы — новое ветвление в каждом месте.
+#
+# Теперь семантика ветвей — ДАННЫЕ (таблица DIRECTION_TABLE): имя, метка,
+# подпись, точка входа (якорь), точка выхода, противоположность, цвета
+# графиков. План строится по таблице и несёт ТИПИЗИРОВАННЫЕ записи Branch
+# С ЗАЩИТОЙ (BranchProtection: границы физической рампы, вынос, предел
+# системы ±200 В). Исполнитель — ПРОГОН ПО ПЛАНУ; разворот рампы защитой —
+# ПОПРАВКА ПЛАНА amend_reversal по правилу таблицы (opposite), не
+# inline-условия. План и таблица самопроверяются (branch_plan_self_check):
+# непрерывность рампы (выход ветви = вход следующей), полнота (циклы ×
+# направления), границы (предел системы) — таблица находит ошибки и в себе,
+# и в программе под её управлением.
+
+#: Якоря плана ветвей: физические границы рампы с выносом (guardSteps шагов
+#: за [V_нач, V_кон]): ramp_entry — откуда приходит прямой ход, ramp_exit —
+#: куда идёт. Имена якорей — замкнутое множество ANCHOR_NAMES.
+ANCHOR_NAMES = ("ramp_entry", "ramp_exit")
+
+
+@dataclass(frozen=True)
+class DirectionRule:
+    """Правило движения по ветви — строка таблицы направлений, не код.
+
+    entry/exit — якоря плана (ANCHOR_NAMES): откуда ветвь выходит и куда
+    приходит; opposite — имя противоположного направления (разворот защиты);
+    colorCv — цвет серии C-V в анализе; colorHf — в совмещённых графиках ВЧ
+    (встречная сверка цветов с константами GUI — в самопроверке)."""
+    direction: str
+    label: str          # метка прогона: «Прямой ход» / «Обратный ход»
+    short: str          # подпись серий графиков: «прямой» / «обратный»
+    entry: str          # якорь входа ветви
+    exit: str           # якорь выхода ветви
+    opposite: str       # противоположное направление (для разворота защиты)
+    colorCv: str        # серия C-V в анализе (AnalysisTab)
+    colorHf: str        # серия в совмещённых графиках ВЧ (HfSection)
+
+
+#: ТАБЛИЦА НАПРАВЛЕНИЙ: семантика ветвей — данные, не ветвления.
+#: Прямой ход: из начала рампы (ramp_entry) в конец (ramp_exit);
+#: обратный — навстречу (ramp_exit → ramp_entry). Цвета — встречная
+#: декларация констант GUI (COLOR_OK/COLOR_WARN/COLOR_REV, сверка ниже).
+DIRECTION_TABLE: Dict[str, DirectionRule] = {
+    "forward": DirectionRule("forward", "Прямой ход", "прямой",
+                             "ramp_entry", "ramp_exit", "reverse",
+                             "#059669", "#059669"),      # COLOR_OK
+    "reverse": DirectionRule("reverse", "Обратный ход", "обратный",
+                             "ramp_exit", "ramp_entry", "forward",
+                             "#EA580C", "#D97706"),      # COLOR_REV / COLOR_WARN
+}
+
+#: Имена направлений — ключи таблицы (для валидации directions и GUI).
+DIRECTION_NAMES = tuple(DIRECTION_TABLE)
+
+
+@dataclass(frozen=True)
+class BranchProtection:
+    """Защита ветви: границы ИСПОЛНЯЕМОЙ рампы (с выносом) и предел системы.
+
+    Присоединяется к каждой ветви плана: исполнитель не обязан знать, где
+    предел ±200 В (METHOD §12), — план несёт защиту с собой."""
+    vLow_V: float          # физическая нижняя граница рампы (с выносом)
+    vHigh_V: float          # физическая верхняя граница
+    guardSteps: int        # вынос защитных шагов за отчётный участок
+    systemLimit_V: float   # предел системы по напряжению (±200 В)
+
+
+@dataclass(frozen=True)
+class Branch:
+    """Ветвь плана — типизированная запись, не словарь.
+
+    injected — ветвь добавлена ЗАЩИТОЙ (разворот рампы после срабатывания
+    детектора): начинается от точки срабатывания, reversalFrom — метка
+    шага срабатывания (провенанс)."""
+    cycle: int
+    direction: str
+    fromV: float
+    toV: float
+    injected: bool = False
+    reversalFrom: Optional[ReversalMark] = None
+    protection: Optional[BranchProtection] = None
+
+
+@dataclass
+class BranchPlan:
+    """План ветвей с защитой: якоря рампы + записи ветвей.
+
+    anchors — якоря (ANCHOR_NAMES → напряжения): ramp_entry/ramp_exit —
+    физические концы прямого хода. План ИЗМЕНЯЕМ: amend_reversal снимает
+    остаток и добавляет обратную ветвь от точки срабатывания защиты."""
+    anchors: Dict[str, float]
+    branches: List[Branch]
+
+    def rule(self, branch: Branch) -> DirectionRule:
+        """Правило таблицы для ветви; неизвестное направление — отказ по имени."""
+        try:
+            return DIRECTION_TABLE[branch.direction]
+        except KeyError:
+            raise Refusal("план ветвей", f"ветвь {branch!r}", branch.direction,
+                          hint=f"направление вне таблицы DIRECTION_TABLE "
+                               f"({', '.join(DIRECTION_NAMES)})") from None
+
+
+def build_branch_plan(cfg: MeasurementConfig, ramp_plan: RampPlan) -> BranchPlan:
+    """Собрать план ветвей С ЗАЩИТОЙ по таблице направлений — НЕ по ветвлениям.
+
+    Якоря рампы: физические концы прямого хода (вынос guardSteps шагов за
+    [V_нач, V_кон]); направление прямого хода — знак V_кон − V_нач. Для
+    каждого цикла × направления берётся ПРАВИЛО ТАБЛИЦЫ: ветвь идёт от
+    якоря entry к якорю exit — ни одного тернарника по направлению."""
+    v_step = ramp_plan.vStepUsed_V
+    g = ramp_plan.guardSteps
+    t_fwd = 1.0 if cfg.vEnd_V >= cfg.vStart_V else -1.0
+    anchors = {
+        "ramp_entry": cfg.vStart_V - g * v_step * t_fwd,
+        "ramp_exit": cfg.vEnd_V + g * v_step * t_fwd,
+    }
+    protection = BranchProtection(
+        vLow_V=ramp_plan.physicalLow_V, vHigh_V=ramp_plan.physicalHigh_V,
+        guardSteps=g, systemLimit_V=SYSTEM_V_LIMIT_V)
+    branches = [Branch(cycle=cycle, direction=rule.direction,
+                       fromV=anchors[rule.entry], toV=anchors[rule.exit],
+                       protection=protection)
+                for cycle in range(1, cfg.cycles + 1)
+                for rule in (DIRECTION_TABLE[d] for d in cfg.directions)]
+    if not branches:                      # защита от пустого плана (directions пуст)
+        branches = [Branch(1, "forward", anchors["ramp_entry"],
+                           anchors["ramp_exit"], protection=protection)]
+    return BranchPlan(anchors=anchors, branches=branches)
+
+
+def amend_reversal(plan: BranchPlan, bi: int, trigger_step: int,
+                   trigger_v: float) -> Branch:
+    """ПОПРАВКА ПЛАНА защитой: ОДНОКРАТНЫЙ разворот рампы по правилу таблицы.
+
+    Остальной план снимается; добавляется обратная ветвь ОТ точки
+    срабатывания ДО безопасного конца — якоря входа обратного правила
+    (DIRECTION_TABLE[opposite].exit). Блокировка не используется: она либо
+    сорвёт измерение без результата, либо оставит DUT под опасным смещением
+    (SMU держит последнюю точку) — разворот возвращает смещение и сохраняет
+    результат. Возвращает добавленную ветвь."""
+    branch = plan.branches[bi]
+    rule = plan.rule(branch)                    # правило ветви, где сработала защита
+    back = DIRECTION_TABLE[rule.opposite]       # обратное движение — из таблицы
+    del plan.branches[bi + 1:]                  # остаток плана снимается
+    amended = Branch(
+        cycle=branch.cycle, direction=back.direction,
+        fromV=trigger_v, toV=plan.anchors[back.exit],
+        injected=True, reversalFrom=ReversalMark(step=trigger_step, v_V=trigger_v),
+        protection=branch.protection)
+    plan.branches.append(amended)
+    return amended
+
+
+def branch_plan_self_check(plan: Optional[BranchPlan] = None) -> List[str]:
+    """Самопроверка таблицы направлений и плана ветвей — ВСТРЕЧНЫМИ дорогами.
+
+    `[вычислено здесь]` ТАБЛИЦА: (1) противоположность симметрична и
+    неравна себе (forward↔reverse замкнуты); (2) якоря входа/выхода — из
+    ANCHOR_NAMES и различны (ветвь — движение, не точка); (3) метки и
+    подписи уникальны (путаница серий в GUI); (4) ЦВЕТА — встречная
+    сверка с константами GUI (COLOR_OK/COLOR_WARN/COLOR_REV): две
+    декларации одних и тех же цветов обязаны сойтись. ПЛАН (когда дан):
+    (5) якоря полны (оба имени); (6) каждая ветвь называет направление из
+    таблицы; (7) границы: |fromV|, |toV| не выходят за предел системы
+    (±systemLimit_V — защита при ветви); (8) НЕПРЕРЫВНОСТЬ рампы: выход
+    ветви = вход следующей (не-инъектированной) — рампа физически
+    непрерывна; инъекция защиты — единственное законное разрывное начало;
+    (9) ПОЛНОТА: не-инъектированные ветви покрывают циклы без пропусков,
+    и в каждом цикле — одно и то же множество направлений.
+    Возвращает список находок; исключений не бросает."""
+    out: List[str] = []
+    # (1) противоположность
+    for name, rule in DIRECTION_TABLE.items():
+        if rule.direction != name:
+            out.append(f"ключ {name!r} ≠ имени правила {rule.direction!r}")
+        if rule.opposite not in DIRECTION_TABLE:
+            out.append(f"правило {name}: противоположность {rule.opposite!r} вне таблицы")
+        elif DIRECTION_TABLE[rule.opposite].opposite != name:
+            out.append(f"противоположность не симметрична: {name} → {rule.opposite} "
+                       f"→ {DIRECTION_TABLE[rule.opposite].opposite}")
+        if rule.opposite == name:
+            out.append(f"правило {name} противоположно себе")
+    # (2) якоря
+    for name, rule in DIRECTION_TABLE.items():
+        for anchor in (rule.entry, rule.exit):
+            if anchor not in ANCHOR_NAMES:
+                out.append(f"правило {name}: якорь {anchor!r} вне {ANCHOR_NAMES}")
+        if rule.entry == rule.exit:
+            out.append(f"правило {name}: вход = выход — ветвь не движение")
+    # (3) метки
+    labels = [r.label for r in DIRECTION_TABLE.values()]
+    if len(set(labels)) != len(labels):
+        out.append(f"метки направлений не уникальны: {labels}")
+    shorts = [r.short for r in DIRECTION_TABLE.values()]
+    if len(set(shorts)) != len(shorts):
+        out.append(f"подписи направлений не уникальны: {shorts}")
+    # (4) цвета — встречная сверка с константами GUI (другая декларация)
+    try:
+        want_cv = {"forward": COLOR_OK, "reverse": COLOR_REV}
+        want_hf = {"forward": COLOR_OK, "reverse": COLOR_WARN}
+        for name, rule in DIRECTION_TABLE.items():
+            if rule.colorCv != want_cv.get(name):
+                out.append(f"цвет C-V {name}: {rule.colorCv} ≠ константе GUI "
+                           f"{want_cv.get(name)} — две декларации разошлись")
+            if rule.colorHf != want_hf.get(name):
+                out.append(f"цвет ВЧ {name}: {rule.colorHf} ≠ константе GUI "
+                           f"{want_hf.get(name)} — две декларации разошлись")
+    except NameError:
+        out.append("константы цветов GUI не определены — сверка невозможна")
+    if plan is None:
+        return out
+    # (5) якоря плана
+    for anchor in ANCHOR_NAMES:
+        if anchor not in plan.anchors:
+            out.append(f"якорь {anchor!r} отсутствует в плане")
+    if not plan.branches:
+        out.append("план ветвей пуст")
+        return out
+    # (6) направления из таблицы
+    for b in plan.branches:
+        if b.direction not in DIRECTION_TABLE:
+            out.append(f"ветвь (цикл {b.cycle}) называет направление "
+                       f"{b.direction!r} вне таблицы")
+    # (7) границы с защитой
+    for b in plan.branches:
+        prot = b.protection
+        if prot is None:
+            out.append(f"ветвь (цикл {b.cycle}, {b.direction}) без защиты "
+                       "(BranchProtection)")
+            continue
+        for v_name, v in (("fromV", b.fromV), ("toV", b.toV)):
+            if abs(v) > prot.systemLimit_V + 1e-9:
+                out.append(f"ветвь (цикл {b.cycle}, {b.direction}) {v_name}={v} "
+                           f"за пределом системы ±{prot.systemLimit_V}")
+            if not (prot.vLow_V - 1e-9 <= v <= prot.vHigh_V + 1e-9):
+                out.append(f"ветвь (цикл {b.cycle}, {b.direction}) {v_name}={v} "
+                           f"вне физической рампы [{prot.vLow_V}, {prot.vHigh_V}]")
+        if b.injected and b.reversalFrom is None:
+            out.append(f"инъектированная ветвь (цикл {b.cycle}) без метки разворота")
+        if not b.injected and b.reversalFrom is not None:
+            out.append(f"обычная ветвь (цикл {b.cycle}) несёт метку разворота")
+    # (8) непрерывность рампы (инъекция защиты — единственный разрыв:
+    # точка срабатывания лежит НА пути ветви, где сработала защита)
+    for b1, b2 in zip(plan.branches, plan.branches[1:]):
+        if b2.injected:
+            lo, hi = sorted((b1.fromV, b1.toV))
+            if not (lo - 1e-9 <= b2.fromV <= hi + 1e-9):
+                out.append(f"инъекция после ветви цикла {b1.cycle} начинается "
+                           f"вне пути сработавшей защиты: {b2.fromV} не в [{lo}, {hi}]")
+            continue
+        if abs(b1.toV - b2.fromV) > 1e-9:
+            out.append(f"разрыв рампы: ветвь цикла {b1.cycle} ({b1.direction}) "
+                       f"кончается в {b1.toV}, следующая ({b2.direction}) "
+                       f"начинается в {b2.fromV}")
+    # (9) полнота покрытия циклов
+    natural = [b for b in plan.branches if not b.injected]
+    cycles = sorted({b.cycle for b in natural})
+    if cycles != list(range(1, len(cycles) + 1)):
+        out.append(f"циклы не-инъектированных ветвей с пропусками: {cycles}")
+    if cycles:
+        first_dirs = {b.direction for b in natural if b.cycle == cycles[0]}
+        for c in cycles[1:]:
+            dirs = {b.direction for b in natural if b.cycle == c}
+            if dirs != first_dirs:
+                out.append(f"цикл {c}: направления {sorted(dirs)} ≠ первому "
+                           f"циклу {sorted(first_dirs)}")
+    return out
+
+
 
 
 # ============================== Модель SMU (порт smu.ts) ==============================
@@ -1748,6 +2884,9 @@ def window_charge(knots: List[VoltKnot], t_start_state: ModelState, a: float, b:
 E712_MODE_CG = 0x03          # ёмкость, параллельная схема (C‖G)
 E712_LEVEL_CODES = {"x1": 0x14, "x0.1": 0x10}       # уровень тест-сигнала
 E712_RANGE_CODES = {"AUTO": 0x20, 1: 0x2E, 2: 0x2D, 3: 0x2C, 4: 0x2B, 5: 0x2A}
+#: Допустимые пределы как КЛЮЧИ кодов прибора — встречная декларация для
+#: строки валидации «e712Range» (сверяются самопроверкой таблицы).
+E712_RANGE_KEYS = frozenset(E712_RANGE_CODES)
 E712_OUT_PC = 0x38           # вывод РС — Cp (ОЗУ Мс15)
 E712_OUT_AC = 0x30           # вывод АС — Gp (ОЗУ Мс16)
 USB_GPIB_V2_VID = 0x03EB     # адаптер UsbGpib V2 (xyphro)
@@ -1768,31 +2907,12 @@ def e712_allowed_bytes() -> set:
 
 
 def validate_e712(e712: E712Config) -> None:
-    """Валидация паспорта Е7-12 (бросает ValueError)."""
-    if not isinstance(e712.gpibAddr, int) or not 1 <= e712.gpibAddr <= 30:
-        raise ValueError("КОП-адрес Е7-12 должен быть целым 1..30")
-    # Собственный VISA-ресурс Е7-12 (опционален; пусто = автопоиск UsbGpib V2)
-    visa = (getattr(e712, "visaResource", "") or "").strip()
-    if any(ch.isspace() for ch in visa):
-        raise ValueError("VISA-ресурс Е7-12 — строка без пробелов "
-                         "(пусто = автопоиск адаптера UsbGpib V2); "
-                         "это собственный ресурс Е7-12, а не ресурс SMU B2910BL")
-    if e712.level not in E712_LEVEL_CODES:
-        raise ValueError("Уровень Е7-12: x0.1 или x1")
-    if e712.range not in E712_RANGE_CODES:
-        raise ValueError("Предел Е7-12: AUTO или 1..5")
-    if not isinstance(e712.averages, int) or not 1 <= e712.averages <= 100:
-        raise ValueError("Усреднение Е7-12: целое 1..100")
-    if not 0.05 <= e712.cycleTime_s <= 5:
-        raise ValueError("Время цикла Е7-12 должно быть 0.05…5 с (паспорт 0.15…0.5 с)")
-    if e712.timeBoundS_s < 0:
-        raise ValueError("Граница синхронизации timeBoundS_s >= 0")
-    if e712.vacRms_V <= 0:
-        raise ValueError("Vac на DUT должен быть > 0")
-    if e712.rBias_ohm < 0:
-        raise ValueError("rBias_ohm >= 0 (0 = без реконструкции V_DUT)")
-    if e712.uC_rel < 0 or e712.uGAbs_S < 0:
-        raise ValueError("Неопределённости Е7-12 не могут быть отрицательными")
+    """Валидация паспорта Е7-12 — ПРОГОН ПО ТАБЛИЦЕ (область e712).
+
+    Сообщения прежние; ни одного ветвления по полям — только таблица."""
+    if e712 is None:
+        raise ValueError("Некорректный паспорт Е7-12")
+    table_validate(e712, ("e712",))
 
 
 def hf_admittance(dut: DutModel, v_d: float, omega: float) -> Tuple[float, float, float]:
@@ -2545,84 +3665,17 @@ def analyze_acquisition(rows: List[AcquisitionRow], options: AnalyzeOptions) -> 
 # и циклы (physical_observer). Условия остановки §7.3 проверяются после
 # каждого шага; при срабатывании остальные шаги не выполняются.
 
-NUMERIC_CONFIG_FIELDS = [
-    "vStart_V", "vEnd_V", "vStep_V", "iCompliance_A", "iRange_A", "nplc", "aperture_s",
-    "lineFreq_Hz", "trigInterval_s", "trigCount", "tranDelay_s", "acqDelay_s", "tranTime_s",
-    "preBias_V", "preBiasDuration_s", "settleDIdt_A_s", "tailPoints", "tailLimit_A",
-    "slopeLimit_A_s", "kFactor", "convergencePct", "gapCurrentBound_A", "uCurrentCommon_A",
-    "uLeakCommon_A", "uClockRel", "uDv_V", "uIOffset_A", "uIGainRel", "iOffset_A",
-]
-
 
 def validate_config(cfg: MeasurementConfig) -> None:
-    """Валидация паспорта программы (§5). Бросает ValueError с русским сообщением."""
+    """Валидация паспорта программы (§5) — ПРОГОН ПО ТАБЛИЦЕ ВАЛИДАЦИИ.
+
+    Лестница if прежней валидации заменена декларативной таблицей (см.
+    секцию «Таблица валидации»): сообщения и порядок проверок прежние,
+    ветвлений по полям в коде нет. Бросает ValueError с русским сообщением."""
     if cfg is None:
         raise ValueError("Некорректный паспорт программы")
     validate_ramp_protection(cfg)  # рампа (режим, скорость, вынос) + защита Е7-12
-    for f in NUMERIC_CONFIG_FIELDS:
-        v = getattr(cfg, f)
-        if not isinstance(v, (int, float)) or not math.isfinite(v):
-            raise ValueError(f"Нечисловое значение поля {f}")
-    if cfg.cycles < 1:
-        raise ValueError("cycles должен быть целым ≥ 1")
-    if not cfg.directions:
-        raise ValueError("directions: укажите хотя бы одно направление (forward/reverse)")
-    if len(set(cfg.directions)) != len(cfg.directions):
-        raise ValueError("directions: дубликаты направлений")
-    for d in cfg.directions:
-        if d not in ("forward", "reverse"):
-            raise ValueError(f"directions: недопустимое направление «{d}»")
-    if cfg.vStep_V <= 0:
-        raise ValueError("Шаг напряжения vStep_V должен быть > 0")
-    if cfg.vEnd_V == cfg.vStart_V:
-        raise ValueError("vEnd_V не должен совпадать с vStart_V")
-    if cfg.lineFreq_Hz <= 0:
-        raise ValueError("Частота сети lineFreq_Hz должна быть > 0")
-    if cfg.iCompliance_A <= 0:
-        raise ValueError("Комплаенс iCompliance_A должен быть > 0")
-    if cfg.iRangeMode == "fixed" and cfg.iRange_A <= 0:
-        raise ValueError("Фиксированный диапазон iRange_A должен быть > 0")
-    if cfg.trigInterval_s <= 0:
-        raise ValueError("Период триггера trigInterval_s должен быть > 0")
-    if cfg.tranDelay_s < 0:
-        raise ValueError("Задержка источника tranDelay_s должна быть ≥ 0")
-    if cfg.acqDelay_s < 0:
-        raise ValueError("Задержка измерения acqDelay_s должна быть ≥ 0")
-    if cfg.tranTime_s <= 0:
-        raise ValueError("Длительность перехода источника tranTime_s должна быть > 0")
-    if cfg.preBiasDuration_s < 0:
-        raise ValueError("Длительность подготовки preBiasDuration_s должна быть ≥ 0")
-    if cfg.tailPoints < 3:
-        raise ValueError("tailPoints должен быть ≥ 3")
-    if cfg.tailLimit_A <= 0:
-        raise ValueError("Допуск хвоста tailLimit_A должен быть > 0")
-    if cfg.slopeLimit_A_s <= 0:
-        raise ValueError("Допуск наклона slopeLimit_A_s должен быть > 0")
-    if cfg.kFactor <= 0:
-        raise ValueError("Коэффициент k должен быть > 0")
-    if (cfg.uCurrentCommon_A < 0 or cfg.uLeakCommon_A < 0 or cfg.uClockRel < 0 or
-            cfg.uDv_V < 0 or cfg.uIOffset_A < 0 or cfg.uIGainRel < 0):
-        raise ValueError("Неопределённости не могут быть отрицательными")
-    if cfg.gapMode == "model" and cfg.fitModel == "none":
-        raise ValueError("Коррекция пропусков по модели требует fitModel = exp1 или exp2")
-    if cfg.gapMode == "bound" and not (cfg.gapCurrentBound_A > 0):
-        raise ValueError("Режим пропусков bound требует gapCurrentBound_A > 0")
-
-    aperture = aperture_from_config(cfg)
-    if cfg.protocol == "aperture_charge":
-        if cfg.trigCount < 8:
-            raise ValueError("Протокол B (aperture_charge) требует trigCount ≥ 8 окон на шаг (анализ хвоста)")
-        if aperture > cfg.trigInterval_s:
-            raise ValueError(
-                f"Длительность апертуры ({aperture:.6g} с) превышает период триггера "
-                f"({cfg.trigInterval_s:.6g} с): уменьшите апертуру или увеличьте интервал")
-        if cfg.uIOffset_A <= 0 and cfg.uIGainRel <= 0:
-            raise ValueError("Для протокола B требуется положительная неопределённость тока (uIOffset_A или uIGainRel)")
-    else:
-        if cfg.acqDelay_s + aperture > cfg.trigInterval_s:
-            raise ValueError("Протокол A: апертура должна укладываться в период ступени (acqDelay + апертура ≤ trigInterval)")
-        if cfg.tranDelay_s + cfg.tranTime_s > cfg.trigInterval_s:
-            raise ValueError("Протокол A: переход источника должен завершаться внутри периода ступени")
+    table_validate(cfg, ("config",))
 
 
 def build_step_knots(v_prev: float, v_next: float, tran_delay: float, tran_time: float,
@@ -2704,13 +3757,13 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
     v_step = ramp_plan.vStepUsed_V
     extra_dwell_s = ramp_plan.extraDwell_s
     ramp_info = ramp_info_from_plan(ramp_plan)
-    # Направление прямого хода: vStart → vEnd (знак). Физическая ветвь прямого
-    # хода: вынос g шагов ЗА vStart (откуда приходит) и g шагов ЗА vEnd (куда идёт).
-    t_fwd = 1 if cfg.vEnd_V >= cfg.vStart_V else -1
-    fwd_from = cfg.vStart_V - g_guard * v_step * t_fwd
-    fwd_to = cfg.vEnd_V + g_guard * v_step * t_fwd
-    rev_from = fwd_to
-    rev_to = fwd_from
+    # ---- План ветвей с защитой (v1.5.0): семантика ветвей — ТАБЛИЦА
+    # DIRECTION_TABLE (вход/выход по якорям рампы, противоположность,
+    # метки, цвета); записи типизированы; у каждой ветви — защита
+    # (границы физической рампы, вынос, предел системы ±200 В).
+    # Якоря: ramp_entry — физическое начало прямого хода (вынос g шагов
+    # ЗА vStart), ramp_exit — конец (g шагов ЗА vEnd).
+    branch_plan = build_branch_plan(cfg, ramp_plan)
 
     # Подготовка §7.1: релаксация на preBias; если начальное напряжение первой
     # развёртки (физическое начало рампы с выносом) отличается от preBias —
@@ -2719,8 +3772,7 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
     max_tau = max((br.tau_s for br in dut.branches), default=0.0)
     state0 = relax_state(settle_state(cfg.preBias_V, dut), cfg.preBias_V,
                          cfg.preBiasDuration_s, dut)
-    first_dir = cfg.directions[0]
-    first_point = fwd_from if first_dir == "forward" else rev_from
+    first_point = branch_plan.branches[0].fromV   # вход первой ветви плана
     if abs(first_point - cfg.preBias_V) > 1e-12:
         state0 = relax_state(state0, first_point, cfg.preBiasDuration_s, dut)
     prebias_confirmed = (cfg.preBiasDuration_s >= 5 * max_tau and
@@ -2746,7 +3798,7 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
     )
 
     def make_run(direction: str, cycle: int) -> RunResult:
-        label = ("Прямой ход" if direction == "forward" else "Обратный ход")
+        label = DIRECTION_TABLE[direction].label   # метка — данные таблицы
         if cfg.cycles > 1:
             label += f", цикл {cycle}"
         return RunResult(
@@ -2951,22 +4003,13 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
 
         return step, state_after, stop
 
-    # ---- План ветвей: циклы × направления; защита может развернуть рампу (v1.4.0) ----
-    # Физическая ветвь = вынос guardSteps шагов за ОБЕ границы отчётного участка:
-    # прямой ход — от (vStart − g·ΔV в сторону хода) до (vEnd + g·ΔV), обратный —
-    # наоборот. Защитные шаги исполняются и измеряются (окно СС/детектора без них
-    # неполно у границ), в журнал идут с isGuard, в отчёт не входят.
-    branches: List[dict] = []
-    for cycle in range(1, cfg.cycles + 1):
-        for direction in cfg.directions:
-            branches.append(dict(
-                cycle=cycle, direction=direction,
-                fromV=(fwd_from if direction == "forward" else rev_from),
-                toV=(fwd_to if direction == "forward" else rev_to),
-                injected=False, reversalFrom=None))
-    if not branches:
-        branches.append(dict(cycle=1, direction="forward", fromV=fwd_from, toV=fwd_to,
-                             injected=False, reversalFrom=None))
+    # ---- План ветвей УЖЕ СОБРАН по таблице DIRECTION_TABLE (build_branch_plan):
+    # циклы × направления, у каждой ветви — защита (границы рампы, вынос,
+    # предел системы). Физическая ветвь = вынос guardSteps шагов за ОБЕ
+    # границы отчётного участка: защитные шаги исполняются и измеряются
+    # (окно СС/детектора без них неполно у границ), в журнал идут с isGuard,
+    # в отчёт не входят. Защита может развернуть рампу — поправкой плана
+    # amend_reversal (ниже).
 
     # ---- Защита Е7-12: детектор пробоя по производной утечки (данные B2910BL) ----
     protection_enabled = bool(cfg.protection is not None and cfg.protection.enabled)
@@ -2979,11 +4022,11 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
     # граница области пробоя для вердикта «DUT повреждён» на обратном ходу.
     v_onset_ref: Optional[float] = None
 
-    # ---- Ветви × шаги ----
+    # ---- Ветви × шаги: ПРОГОН ПО ПЛАНУ ----
     bi = 0
-    while bi < len(branches) and not stop_reason and not interrupted:
-        branch = branches[bi]
-        points = branch_plateaus(branch["fromV"], branch["toV"], v_step)
+    while bi < len(branch_plan.branches) and not stop_reason and not interrupted:
+        branch = branch_plan.branches[bi]
+        points = branch_plateaus(branch.fromV, branch.toV, v_step)
         run: Optional[RunResult] = None
         # Окно детектора причинное и сбрасывается на границе ветвей: МНК по
         # немонотонной абсциссе бессмыслен.
@@ -2999,20 +4042,20 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
             v_prev = points[k]
             v_next = points[k + 1]
             # Направление движения ветви (для «окно ушло за область пробоя»)
-            travel_dir = 1 if branch["toV"] >= branch["fromV"] else -1
+            travel_dir = 1 if branch.toV >= branch.fromV else -1
             is_first_overall = executed_steps == 0
             # §7.1/§7.3: первый шаг ветви без отдельной подготовки — false. Вынос
             # рампы лечит и это: первый ОТЧЁТНЫЙ шаг имеет g защитных шагов до себя.
             pre_settled = prebias_confirmed if is_first_overall else k > 0
             state_before = state
-            step, state_after, stop = run_step(branch["direction"], k, v_prev, v_next, pre_settled)
+            step, state_after, stop = run_step(branch.direction, k, v_prev, v_next, pre_settled)
             state = state_after
             if run is None:
-                run = make_run(branch["direction"], branch["cycle"])
+                run = make_run(branch.direction, branch.cycle)
                 runs.append(run)
                 run.rampInfo = ramp_info
-                if branch["injected"] and branch["reversalFrom"] is not None:
-                    run.reversal = branch["reversalFrom"]  # метка: ветвь начата защитой
+                if branch.injected and branch.reversalFrom is not None:
+                    run.reversal = branch.reversalFrom  # метка: ветвь начата защитой
 
             # Защитный шаг рампы: середина вне отчётного участка [V_нач, V_кон]
             is_guard = (ramp_plan.guardSteps > 0 and
@@ -3048,7 +4091,7 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                     g_q = quantize5(g_true + gauss(rng) * e712.uGAbs_S)
                     c_q = quantize5(cp_true * (1.0 + gauss(rng) * e712.uC_rel))
                     records.append(HfRecord(
-                        run=run.label, direction=branch["direction"], step=k,
+                        run=run.label, direction=branch.direction, step=k,
                         start_s=w_start, end_s=w_end,
                         plateauStart_s=plateau_start, plateauEnd_s=plateau_end,
                         frequency_Hz=E712_FREQUENCY_HZ, g_S=g_q,
@@ -3062,15 +4105,21 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                 step.iBiasAfter_A = i_aft
                 step.rBias_ohm = r_bias
                 if r_bias > 0:
-                    # §11: напряжения — реальные установившиеся напряжения DUT
+                    # §11: напряжения — реальные установившиеся напряжения DUT.
+                    # C_sec = Q/ΔV — БЕЗОПАСНОЕ ДЕЛЕНИЕ ПО ПОСТРОЕНИЮ (v1.5.0):
+                    # ΔV_DUT в нулевой области шкалы V (|ΔV| < МЗР) замещается
+                    # знаковым физическим нулём (чуть меньше МЗР, знак сохранён),
+                    # частное за максимумом шкалы F ограничивается; метки
+                    # провенанса (DIV_ZERO_REGION/OVERSCALE) — в flags шага.
                     step.vBefore_V = vd_bef
                     step.vAfter_V = vd_aft
                     dv_dut = vd_aft - vd_bef
                     step.dv_V = dv_dut
                     step.vMid_V = (vd_bef + vd_aft) / 2.0
-                    if dv_dut != 0:
-                        step.cSec_F = step.qCorrected_C / dv_dut
-                        step.uC_F = step.uQ_C / abs(dv_dut)
+                    step.cSec_F = sdiv(step.qCorrected_C, dv_dut, "V", "F",
+                                       step.flags, "cSec")
+                    step.uC_F = sdiv(step.uQ_C, abs(dv_dut), "V", "F",
+                                     step.flags, "uC")
                 if any(not r_.insidePlateau for r_ in records):
                     step.flags.append("HF_NOT_ON_PLATEAU")
                 vdc_diff = records[0].vdcDiff_V if records else 0.0
@@ -3087,10 +4136,10 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                 step.flags = list(dict.fromkeys(step.flags))
                 # Состояние на следующий шаг — после выдержки плато
                 state = state_plateau
-                c_mean = sum(r_.cP_F for r_ in records) / len(records)
-                g_mean = sum(r_.g_S for r_ in records) / len(records)
+                c_mean = smean([r_.cP_F for r_ in records], step.flags, "cP")
+                g_mean = smean([r_.g_S for r_ in records], step.flags, "gP")
                 run.hfCurve.append(HfCurvePoint(
-                    vdc_V=vd_hf, cP_F=c_mean, g_S=g_mean, direction=branch["direction"],
+                    vdc_V=vd_hf, cP_F=c_mean, g_S=g_mean, direction=branch.direction,
                     insidePlateau=all(r_.insidePlateau for r_ in records),
                     usable=(step.preSettled and step.usableForPair
                             and all(r_.insidePlateau for r_ in records)),
@@ -3106,7 +4155,7 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
             run.cvCurve.append(CvPoint(
                 vMid_V=step.vMid_V, cSec_F=step.cSec_F, uC_F=step.uC_F,
                 cSecTrue_F=step.truth.cSecTrue_F if step.truth else None,
-                direction=branch["direction"], usable=step.usableForPair,
+                direction=branch.direction, usable=step.usableForPair,
                 isGuard=is_guard,
             ))
             run.wPortTotal_J += step.wPort_J
@@ -3139,10 +4188,10 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                         step.flags.append("PROTECTION_WINDOW_TRIPPED")
                     # Граница области пробоя: срабатывание прямого хода, ближайшее
                     # к безопасному концу рампы (для вердикта на обратном ходу).
-                    if not branch["injected"]:
+                    if not branch.injected:
                         if (v_onset_ref is None or
-                                abs(step.vMid_V - branch["fromV"]) <
-                                abs(v_onset_ref - branch["fromV"])):
+                                abs(step.vMid_V - branch.fromV) <
+                                abs(v_onset_ref - branch.fromV)):
                             v_onset_ref = step.vMid_V
                     elif v_onset_ref is None:
                         v_onset_ref = step.vMid_V  # деградация на обратном ходу
@@ -3163,18 +4212,10 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
                             triggerV_V=v_next, damaged=False, damagedStep=None,
                             probeLog=branch_probes)
                         # Остальной план снимается; добавляется обратная ветвь от
-                        # разворота до физического начала рампы (свои защитные
-                        # шаги там уже есть).
-                        del branches[bi + 1:]
-                        branches.append(dict(
-                            cycle=branch["cycle"],
-                            direction=("reverse" if branch["direction"] == "forward"
-                                       else "forward"),
-                            fromV=v_next,
-                            toV=(fwd_from if branch["direction"] == "forward"
-                                 else rev_from),
-                            injected=True,
-                            reversalFrom=ReversalMark(step=k, v_V=v_next)))
+                        # разворота до безопасного конца (якорь входа обратного
+                        # правила таблицы) — ПОПРАВКА ПЛАНА по правилу таблицы,
+                        # не inline-условия (v1.5.0).
+                        amend_reversal(branch_plan, bi, k, v_next)
                         break
                     else:
                         # Вердикт «DUT повреждён» — НЕ по счётчику шагов (широкое
@@ -3400,16 +4441,17 @@ def _schedule_period_of(cfg: MeasurementConfig, e712: Optional[E712Config] = Non
 
 def _ramp_context(cfg: MeasurementConfig, direction: str,
                   e712: Optional[E712Config] = None) -> Tuple[RampPlan, List[float]]:
-    """План рампы и точки ветви (с выносом guardSteps шагов за обе границы)."""
+    """План рампы и точки ветви (с выносом guardSteps шагов за обе границы).
+
+    Точки ветви — по ПЛАНУ ВЕТВЕЙ (build_branch_plan): правило таблицы
+    DIRECTION_TABLE знает якоря входа/выхода — ни одного тернарника по
+    направлению."""
     plan = build_ramp_plan(cfg, _schedule_period_of(cfg, e712))
-    g = plan.guardSteps
-    v_step = plan.vStepUsed_V
-    t_fwd = 1 if cfg.vEnd_V >= cfg.vStart_V else -1
-    fwd_from = cfg.vStart_V - g * v_step * t_fwd
-    fwd_to = cfg.vEnd_V + g * v_step * t_fwd
-    from_v = fwd_from if direction == "forward" else fwd_to
-    to_v = fwd_to if direction == "forward" else fwd_from
-    return plan, branch_plateaus(from_v, to_v, v_step)
+    branch_plan = build_branch_plan(cfg, plan)
+    rule = DIRECTION_TABLE[direction]
+    from_v = branch_plan.anchors[rule.entry]
+    to_v = branch_plan.anchors[rule.exit]
+    return plan, branch_plateaus(from_v, to_v, plan.vStepUsed_V)
 
 
 def _ramp_header_lines(plan: RampPlan) -> List[str]:
@@ -3729,7 +4771,8 @@ def generate_scpi(cfg: MeasurementConfig, protocol: Optional[str] = None,
     lines, commands = gen(cfg, direction, e712)
 
     if include_reverse:
-        rev_dir = "reverse" if direction == "forward" else "forward"
+        # Противоположное направление — правило таблицы DIRECTION_TABLE (v1.5.0)
+        rev_dir = DIRECTION_TABLE[direction].opposite
         rev_lines, _rev_cmds = gen(cfg, rev_dir, e712)
         lines += ["",
                   "' ============================================================",
@@ -4496,11 +5539,13 @@ class HardwareRunner:
                              else cfg.trigInterval_s)
         ramp_plan = build_ramp_plan(cfg, schedule_period_s)
         v_step = ramp_plan.vStepUsed_V
-        g_guard = ramp_plan.guardSteps
         ramp_info = ramp_info_from_plan(ramp_plan)
-        t_fwd = 1 if cfg.vEnd_V >= cfg.vStart_V else -1
-        fwd_from = cfg.vStart_V - g_guard * v_step * t_fwd
-        fwd_to = cfg.vEnd_V + g_guard * v_step * t_fwd
+        # ---- План ветвей с защитой (v1.5.0): семантика ветвей — таблица
+        # DIRECTION_TABLE; HardwareRunner идёт по плану (защита здесь
+        # ОСТАНАВЛИВАЕТ прогон с возвратом к preBias, план не правит).
+        branch_plan = build_branch_plan(cfg, ramp_plan)
+        fwd_from = branch_plan.anchors["ramp_entry"]
+        fwd_to = branch_plan.anchors["ramp_exit"]
         fwd_points = branch_plateaus(fwd_from, fwd_to, v_step)
         n_steps = len(fwd_points) - 1
 
@@ -4519,7 +5564,7 @@ class HardwareRunner:
         )
 
         def make_run(direction: str, cycle: int) -> RunResult:
-            label = "Прямой ход" if direction == "forward" else "Обратный ход"
+            label = DIRECTION_TABLE[direction].label   # метка — данные таблицы
             if cfg.cycles > 1:
                 label += f", цикл {cycle}"
             return RunResult(
@@ -4558,225 +5603,225 @@ class HardwareRunner:
             hw_probes: List[BreakthroughProbe] = []
             hw_reversal_done = False
 
-            for cycle in range(1, cfg.cycles + 1):
+            # ---- ПРОГОН ПО ПЛАНУ ВЕТВЕЙ (v1.5.0): записи плана несут цикл,
+            # направление и границы ветви — ни одного тернарника по направлению.
+            for branch in branch_plan.branches:
                 if stop_reason or interrupted:
                     break
-                for direction in cfg.directions:
+                direction = branch.direction
+                cycle = branch.cycle
+                points = branch_plateaus(branch.fromV, branch.toV, v_step)
+                run: Optional[RunResult] = None
+                i_all: List[float] = []
+                if is_proto_b:
+                    first_point = points[0]
+                    if abs(first_point - cfg.preBias_V) > 1e-9:
+                        self.visa.write(f":SOUR:VOLT {fmt_scpi(first_point)}")
+                        time.sleep(max(cfg.preBiasDuration_s, 0.1))
+                else:
+                    # Протокол A: вся развёртка одним блоком — читаем до цикла шагов.
+                    # Развёртка — ФИЗИЧЕСКАЯ рампа с выносом (v1.4.0).
+                    self._sweep_setup(direction,
+                                      from_v=branch.fromV,
+                                      to_v=branch.toV,
+                                      v_step=v_step)
+                    n_points = n_steps + 1
+                    self.visa.write(f":TRIG:TIM {fmt_scpi(cfg.trigInterval_s)}")
+                    self.visa.write(f":TRIG:COUN {n_points}")
+                    self.visa.write(f":TRIG:TRAN:DEL {fmt_scpi(cfg.tranDelay_s)}")
+                    self.visa.set_timeout_ms(int((n_points * cfg.trigInterval_s + 60) * 1000))
+                    self.visa.write(":OUTP ON")
+                    self.visa.write(":INIT:IMM")
+                    self.visa.write("*WAI")
+                    i_all = self.visa.query_values(":FETC:ARR:CURR?")
+                    self.visa.write(":OUTP OFF")
+                    if len(i_all) < n_points:
+                        raise InstrumentError(
+                            f"Развёртка: ожидалось {n_points} точек, получено {len(i_all)}")
+                for k in range(n_steps):
                     if stop_reason or interrupted:
                         break
-                    points = fwd_points if direction == "forward" else list(reversed(fwd_points))
-                    run: Optional[RunResult] = None
-                    i_all: List[float] = []
+                    v_prev = points[k]
+                    v_next = points[k + 1]
+                    pre_settled = prebias_confirmed if executed == 0 else k > 0
+
                     if is_proto_b:
-                        first_point = points[0]
-                        if abs(first_point - cfg.preBias_V) > 1e-9:
-                            self.visa.write(f":SOUR:VOLT {fmt_scpi(first_point)}")
-                            time.sleep(max(cfg.preBiasDuration_s, 0.1))
+                        i_arr = self._run_step_B(v_prev, v_next)
+                        u_arr = [cfg.uIOffset_A + cfg.uIGainRel * abs(x) for x in i_arr]
                     else:
-                        # Протокол A: вся развёртка одним блоком — читаем до цикла шагов.
-                        # Развёртка — ФИЗИЧЕСКАЯ рампа с выносом (v1.4.0).
-                        rev_dir = direction == "reverse"
-                        self._sweep_setup(direction,
-                                          from_v=(fwd_to if rev_dir else fwd_from),
-                                          to_v=(fwd_from if rev_dir else fwd_to),
-                                          v_step=v_step)
-                        n_points = n_steps + 1
-                        self.visa.write(f":TRIG:TIM {fmt_scpi(cfg.trigInterval_s)}")
-                        self.visa.write(f":TRIG:COUN {n_points}")
-                        self.visa.write(f":TRIG:TRAN:DEL {fmt_scpi(cfg.tranDelay_s)}")
-                        self.visa.set_timeout_ms(int((n_points * cfg.trigInterval_s + 60) * 1000))
-                        self.visa.write(":OUTP ON")
-                        self.visa.write(":INIT:IMM")
-                        self.visa.write("*WAI")
-                        i_all = self.visa.query_values(":FETC:ARR:CURR?")
-                        self.visa.write(":OUTP OFF")
-                        if len(i_all) < n_points:
-                            raise InstrumentError(
-                                f"Развёртка: ожидалось {n_points} точек, получено {len(i_all)}")
-                    for k in range(n_steps):
-                        if stop_reason or interrupted:
-                            break
-                        v_prev = points[k]
-                        v_next = points[k + 1]
-                        pre_settled = prebias_confirmed if executed == 0 else k > 0
+                        # Точки развёртки уже прочитаны одним блоком (выше).
+                        i_arr = [i_all[k]]
+                        u_arr = [cfg.uIOffset_A + cfg.uIGainRel * abs(i_all[k])]
 
-                        if is_proto_b:
-                            i_arr = self._run_step_B(v_prev, v_next)
-                            u_arr = [cfg.uIOffset_A + cfg.uIGainRel * abs(x) for x in i_arr]
-                        else:
-                            # Точки развёртки уже прочитаны одним блоком (выше).
-                            i_arr = [i_all[k]]
-                            u_arr = [cfg.uIOffset_A + cfg.uIGainRel * abs(i_all[k])]
+                    dv = v_next - v_prev
+                    apertures: List[ApertureRecord] = []
+                    step_flags: set = set()
+                    for j in range(len(i_arr)):
+                        i_meas = i_arr[j]
+                        u_rec = u_arr[j]
+                        _r, overload = pick_range(abs(i_meas), cfg)
+                        status = "OK"
+                        if overload:
+                            status = "OVLD"
+                            step_flags.add("RANGE_OVERLOAD")
+                        if abs(i_meas) > cfg.iCompliance_A:
+                            status = "COMP"
+                            step_flags.add("COMPLIANCE_EXCEEDED")
+                        apertures.append(ApertureRecord(
+                            j + 1, win_a[j] if j < n_win else 0.0,
+                            win_b[j] if j < n_win else 0.0,
+                            i_meas, 0.0, u_rec, status))
 
-                        dv = v_next - v_prev
-                        apertures: List[ApertureRecord] = []
-                        step_flags: set = set()
-                        for j in range(len(i_arr)):
-                            i_meas = i_arr[j]
-                            u_rec = u_arr[j]
-                            _r, overload = pick_range(abs(i_meas), cfg)
-                            status = "OK"
-                            if overload:
-                                status = "OVLD"
-                                step_flags.add("RANGE_OVERLOAD")
-                            if abs(i_meas) > cfg.iCompliance_A:
-                                status = "COMP"
-                                step_flags.add("COMPLIANCE_EXCEEDED")
-                            apertures.append(ApertureRecord(
-                                j + 1, win_a[j] if j < n_win else 0.0,
-                                win_b[j] if j < n_win else 0.0,
-                                i_meas, 0.0, u_rec, status))
-
-                        if is_proto_b:
-                            base_input = StepAnalysisInput(
-                                a=win_a[:], b=win_b[:], i=list(i_arr), uI=list(u_arr),
-                                leak=[0.0] * n_win, uLeakInd=[0.0] * n_win,
-                                uDt=[(cfg.uClockRel * (win_b[j] - win_a[j])
-                                      if cfg.uClockRel > 0 else 0.0) for j in range(n_win)],
-                                preSettled=pre_settled, dv=dv,
-                                vBefore=v_prev, vAfter=v_next, options=analysis_options,
-                            )
-                            leak = [0.0] * n_win
-                            if cfg.backgroundMode in ("mean_tail", "linear_tail"):
-                                pass1 = analyse_step(replace(base_input,
-                                    options=replace(analysis_options, model="none")))
-                                if not any(f.startswith("DATA_INVALID") for f in pass1.flags) \
-                                        and math.isfinite(pass1.tailB):
-                                    if cfg.backgroundMode == "mean_tail":
-                                        leak = [pass1.tailB] * n_win
-                                    else:
-                                        t_mean = sum((win_a[j] + win_b[j]) / 2 for j in
-                                                     range(n_win - eff_tail_points, n_win)) / eff_tail_points
-                                        leak = [pass1.tailB + pass1.tailS *
-                                                ((win_a[j] + win_b[j]) / 2 - t_mean)
-                                                for j in range(n_win)]
-                            for j in range(n_win):
-                                apertures[j].i_background_A = leak[j]
-                            analysis = analyse_step(replace(base_input, leak=leak[:]))
-                        else:
-                            r = dv / cfg.trigInterval_s
-                            dt = win_b[0] - win_a[0]
-                            q_obs = i_arr[0] * dt
-                            analysis = StepAnalysisOutput(
-                                qObs=q_obs, uQ=u_arr[0] * dt, qGapModel=0.0, qGapBound=0.0,
-                                qCorrected=q_obs, cSec=abs(i_arr[0] / r),
-                                uC=u_arr[0] / abs(r), tailB=0.0, tailS=0.0, tailUB=0.0,
-                                tailUS=0.0, tailOk=True, gaps=[], gapDuration=0.0,
-                                fit=None, flags=[], usableForPair=pre_settled)
-
-                        flags = list(dict.fromkeys(list(analysis.flags) + sorted(step_flags)))
-                        if not pre_settled:
-                            flags.append("FIRST_STEP_DIAGNOSTIC")
-                        initial_gap = win_a[0] - (cfg.tranDelay_s + cfg.tranTime_s)
-                        if initial_gap > 0:
-                            flags.append("MISSED_START")
-                        if win_a[0] > 0:
-                            flags.append("INITIAL_GAP_PRESENT")
-                        flags = list(dict.fromkeys(flags))
-
-                        step = StepResult(
-                            step=k, direction=direction, vBefore_V=v_prev, vAfter_V=v_next,
-                            vMid_V=(v_prev + v_next) / 2, dv_V=dv, preSettled=pre_settled,
-                            apertures=apertures, gaps_s=analysis.gaps,
-                            gapDuration_s=analysis.gapDuration,
-                            qObs_C=analysis.qObs, uQ_C=analysis.uQ,
-                            qGapModel_C=analysis.qGapModel, qGapBound_C=analysis.qGapBound,
-                            qCorrected_C=analysis.qCorrected, cSec_F=analysis.cSec,
-                            uC_F=analysis.uC, tailB_A=analysis.tailB, tailS_A_s=analysis.tailS,
-                            tailUB_A=analysis.tailUB, tailUS_A_s=analysis.tailUS,
-                            tailOk=analysis.tailOk, fit=analysis.fit,
-                            wPort_J=0.0, dU_J=0.0, dissipated_J=0.0, energyResidual_J=0.0,
-                            flags=flags, usableForPair=analysis.usableForPair, truth=None,
+                    if is_proto_b:
+                        base_input = StepAnalysisInput(
+                            a=win_a[:], b=win_b[:], i=list(i_arr), uI=list(u_arr),
+                            leak=[0.0] * n_win, uLeakInd=[0.0] * n_win,
+                            uDt=[(cfg.uClockRel * (win_b[j] - win_a[j])
+                                  if cfg.uClockRel > 0 else 0.0) for j in range(n_win)],
+                            preSettled=pre_settled, dv=dv,
+                            vBefore=v_prev, vAfter=v_next, options=analysis_options,
                         )
-                        if not is_proto_b:
-                            r = dv / cfg.trigInterval_s
-                            step.kuhn = KuhnInfo(
-                                iMeas_A=i_arr[0], rampRate_Vps=r,
-                                cKuhn_F=abs(i_arr[0] / r),
-                                cKuhnLeakCorrected_F=abs((i_arr[0] - apertures[0].i_background_A) / r),
-                                apertureStart_s=win_a[0])
+                        leak = [0.0] * n_win
+                        if cfg.backgroundMode in ("mean_tail", "linear_tail"):
+                            pass1 = analyse_step(replace(base_input,
+                                options=replace(analysis_options, model="none")))
+                            if not any(f.startswith("DATA_INVALID") for f in pass1.flags) \
+                                    and math.isfinite(pass1.tailB):
+                                if cfg.backgroundMode == "mean_tail":
+                                    leak = [pass1.tailB] * n_win
+                                else:
+                                    t_mean = sum((win_a[j] + win_b[j]) / 2 for j in
+                                                 range(n_win - eff_tail_points, n_win)) / eff_tail_points
+                                    leak = [pass1.tailB + pass1.tailS *
+                                            ((win_a[j] + win_b[j]) / 2 - t_mean)
+                                            for j in range(n_win)]
+                        for j in range(n_win):
+                            apertures[j].i_background_A = leak[j]
+                        analysis = analyse_step(replace(base_input, leak=leak[:]))
+                    else:
+                        r = dv / cfg.trigInterval_s
+                        dt = win_b[0] - win_a[0]
+                        q_obs = i_arr[0] * dt
+                        analysis = StepAnalysisOutput(
+                            qObs=q_obs, uQ=u_arr[0] * dt, qGapModel=0.0, qGapBound=0.0,
+                            qCorrected=q_obs, cSec=abs(i_arr[0] / r),
+                            uC=u_arr[0] / abs(r), tailB=0.0, tailS=0.0, tailUB=0.0,
+                            tailUS=0.0, tailOk=True, gaps=[], gapDuration=0.0,
+                            fit=None, flags=[], usableForPair=pre_settled)
 
-                        tail_b_history.append(abs(analysis.tailB))
-                        stop: Optional[str] = None
-                        if "RANGE_OVERLOAD" in step_flags:
-                            stop = "OVERLOAD"
-                        elif "COMPLIANCE_EXCEEDED" in step_flags:
-                            stop = "COMPLIANCE"
+                    flags = list(dict.fromkeys(list(analysis.flags) + sorted(step_flags)))
+                    if not pre_settled:
+                        flags.append("FIRST_STEP_DIAGNOSTIC")
+                    initial_gap = win_a[0] - (cfg.tranDelay_s + cfg.tranTime_s)
+                    if initial_gap > 0:
+                        flags.append("MISSED_START")
+                    if win_a[0] > 0:
+                        flags.append("INITIAL_GAP_PRESENT")
+                    flags = list(dict.fromkeys(flags))
+
+                    step = StepResult(
+                        step=k, direction=direction, vBefore_V=v_prev, vAfter_V=v_next,
+                        vMid_V=(v_prev + v_next) / 2, dv_V=dv, preSettled=pre_settled,
+                        apertures=apertures, gaps_s=analysis.gaps,
+                        gapDuration_s=analysis.gapDuration,
+                        qObs_C=analysis.qObs, uQ_C=analysis.uQ,
+                        qGapModel_C=analysis.qGapModel, qGapBound_C=analysis.qGapBound,
+                        qCorrected_C=analysis.qCorrected, cSec_F=analysis.cSec,
+                        uC_F=analysis.uC, tailB_A=analysis.tailB, tailS_A_s=analysis.tailS,
+                        tailUB_A=analysis.tailUB, tailUS_A_s=analysis.tailUS,
+                        tailOk=analysis.tailOk, fit=analysis.fit,
+                        wPort_J=0.0, dU_J=0.0, dissipated_J=0.0, energyResidual_J=0.0,
+                        flags=flags, usableForPair=analysis.usableForPair, truth=None,
+                    )
+                    if not is_proto_b:
+                        r = dv / cfg.trigInterval_s
+                        step.kuhn = KuhnInfo(
+                            iMeas_A=i_arr[0], rampRate_Vps=r,
+                            cKuhn_F=abs(i_arr[0] / r),
+                            cKuhnLeakCorrected_F=abs((i_arr[0] - apertures[0].i_background_A) / r),
+                            apertureStart_s=win_a[0])
+
+                    tail_b_history.append(abs(analysis.tailB))
+                    stop: Optional[str] = None
+                    if "RANGE_OVERLOAD" in step_flags:
+                        stop = "OVERLOAD"
+                    elif "COMPLIANCE_EXCEEDED" in step_flags:
+                        stop = "COMPLIANCE"
+                    else:
+                        # Легаси-стоп «рост утечки» выключен при включённой
+                        # защите (v1.4.0): работает детектор-разворот.
+                        if (not (cfg.protection is not None and cfg.protection.enabled) and
+                                abs(analysis.tailB) > 10 * cfg.tailLimit_A and
+                                len(tail_b_history) >= 3):
+                            L = len(tail_b_history)
+                            if tail_b_history[L - 3] < tail_b_history[L - 2] < tail_b_history[L - 1]:
+                                stop = "BREAKDOWN_OR_LEAKAGE_GROWTH"
+                        if not stop and cfg.stopOnTailFail and not analysis.tailOk:
+                            stop = "TAIL_NOT_SETTLED"
+
+                    if run is None:
+                        run = make_run(direction, cycle)
+                        runs.append(run)
+
+                    # Защитный шаг рампы (v1.4.0): середина вне отчётного участка
+                    is_guard = (ramp_plan.guardSteps > 0 and
+                                step_is_guard(v_prev, v_next,
+                                              ramp_plan.reportedLow_V,
+                                              ramp_plan.reportedHigh_V))
+                    if is_guard:
+                        step.isGuard = True
+                        if "RAMP_GUARD" not in step.flags:
+                            step.flags.append("RAMP_GUARD")
+
+                    run.steps.append(step)
+                    run.cvCurve.append(CvPoint(
+                        vMid_V=step.vMid_V, cSec_F=step.cSec_F, uC_F=step.uC_F,
+                        cSecTrue_F=None, direction=direction,
+                        usable=step.usableForPair, isGuard=is_guard))
+                    executed += 1
+                    if progress is not None:
+                        if not progress(f"{run.label}: шаг {k + 1}/{n_steps}"):
+                            interrupted = True
+                            stop = "USER_STOP"
+
+                    # ---- Защита Е7-12: детектор производной утечки (v1.4.0) ----
+                    if hw_detector is not None and not stop:
+                        if is_proto_b:
+                            i_leak = step.tailB_A
+                            u_leak = step.tailUB_A
                         else:
-                            # Легаси-стоп «рост утечки» выключен при включённой
-                            # защите (v1.4.0): работает детектор-разворот.
-                            if (not (cfg.protection is not None and cfg.protection.enabled) and
-                                    abs(analysis.tailB) > 10 * cfg.tailLimit_A and
-                                    len(tail_b_history) >= 3):
-                                L = len(tail_b_history)
-                                if tail_b_history[L - 3] < tail_b_history[L - 2] < tail_b_history[L - 1]:
-                                    stop = "BREAKDOWN_OR_LEAKAGE_GROWTH"
-                            if not stop and cfg.stopOnTailFail and not analysis.tailOk:
-                                stop = "TAIL_NOT_SETTLED"
-
-                        if run is None:
-                            run = make_run(direction, cycle)
-                            runs.append(run)
-
-                        # Защитный шаг рампы (v1.4.0): середина вне отчётного участка
-                        is_guard = (ramp_plan.guardSteps > 0 and
-                                    step_is_guard(v_prev, v_next,
-                                                  ramp_plan.reportedLow_V,
-                                                  ramp_plan.reportedHigh_V))
-                        if is_guard:
-                            step.isGuard = True
-                            if "RAMP_GUARD" not in step.flags:
-                                step.flags.append("RAMP_GUARD")
-
-                        run.steps.append(step)
-                        run.cvCurve.append(CvPoint(
-                            vMid_V=step.vMid_V, cSec_F=step.cSec_F, uC_F=step.uC_F,
-                            cSecTrue_F=None, direction=direction,
-                            usable=step.usableForPair, isGuard=is_guard))
-                        executed += 1
-                        if progress is not None:
-                            if not progress(f"{run.label}: шаг {k + 1}/{n_steps}"):
-                                interrupted = True
-                                stop = "USER_STOP"
-
-                        # ---- Защита Е7-12: детектор производной утечки (v1.4.0) ----
-                        if hw_detector is not None and not stop:
-                            if is_proto_b:
-                                i_leak = step.tailB_A
-                                u_leak = step.tailUB_A
-                            else:
-                                i_leak = (step.kuhn.iMeas_A if step.kuhn is not None
-                                          else (step.apertures[0].i_avg_A
-                                                if step.apertures else 0.0))
-                                u_leak = step.apertures[0].u_i_A if step.apertures else 0.0
-                            probe = hw_detector.push(step.vMid_V, i_leak, u_leak)
-                            hw_probes.append(probe)
-                            step.protection = probe
-                            if probe.tripped and "PROTECTION_WINDOW_TRIPPED" not in step.flags:
-                                step.flags.append("PROTECTION_WINDOW_TRIPPED")
-                            if hw_detector.confirmed and not hw_reversal_done:
-                                # ОДНОКРАТНЫЙ РАЗВОРОТ РАМПЫ: немедленный возврат
-                                # смещения к preBias (SMU держит последнюю точку —
-                                # блокировка недопустима), измерение завершено.
-                                hw_reversal_done = True
-                                run.stopped = True
-                                run.stopReason = "PROTECTION_REVERSAL"
-                                if "PROTECTION_REVERSED" not in run.steps[-1].flags:
-                                    run.steps[-1].flags.append("PROTECTION_REVERSED")
-                                run.protection = ProtectionSummary(
-                                    enabled=True, triggered=True, triggerStep=k,
-                                    triggerV_V=v_next, damaged=False, damagedStep=None,
-                                    probeLog=hw_probes[:])
-                                stop_reason = "PROTECTION_REVERSAL"
-                        if stop:
-                            stop_reason = stop
+                            i_leak = (step.kuhn.iMeas_A if step.kuhn is not None
+                                      else (step.apertures[0].i_avg_A
+                                            if step.apertures else 0.0))
+                            u_leak = step.apertures[0].u_i_A if step.apertures else 0.0
+                        probe = hw_detector.push(step.vMid_V, i_leak, u_leak)
+                        hw_probes.append(probe)
+                        step.protection = probe
+                        if probe.tripped and "PROTECTION_WINDOW_TRIPPED" not in step.flags:
+                            step.flags.append("PROTECTION_WINDOW_TRIPPED")
+                        if hw_detector.confirmed and not hw_reversal_done:
+                            # ОДНОКРАТНЫЙ РАЗВОРОТ РАМПЫ: немедленный возврат
+                            # смещения к preBias (SMU держит последнюю точку —
+                            # блокировка недопустима), измерение завершено.
+                            hw_reversal_done = True
                             run.stopped = True
-                            run.stopReason = stop
-                    if run is not None and run.protection is None and hw_detector is not None:
-                        run.protection = ProtectionSummary(
-                            enabled=True, triggered=False, triggerStep=None,
-                            triggerV_V=None, damaged=False, damagedStep=None,
-                            probeLog=hw_probes[:])
+                            run.stopReason = "PROTECTION_REVERSAL"
+                            if "PROTECTION_REVERSED" not in run.steps[-1].flags:
+                                run.steps[-1].flags.append("PROTECTION_REVERSED")
+                            run.protection = ProtectionSummary(
+                                enabled=True, triggered=True, triggerStep=k,
+                                triggerV_V=v_next, damaged=False, damagedStep=None,
+                                probeLog=hw_probes[:])
+                            stop_reason = "PROTECTION_REVERSAL"
+                    if stop:
+                        stop_reason = stop
+                        run.stopped = True
+                        run.stopReason = stop
+                if run is not None and run.protection is None and hw_detector is not None:
+                    run.protection = ProtectionSummary(
+                        enabled=True, triggered=False, triggerStep=None,
+                        triggerV_V=None, damaged=False, damagedStep=None,
+                        probeLog=hw_probes[:])
             # Площадь петли (§10) — по наблюдаемым зарядам.
             by_cycle: Dict[int, List[RunResult]] = {}
             for r_ in runs:
@@ -4854,7 +5899,7 @@ def e712_kop_log(cfg: E712Config, steps: List[Tuple[str, int, float, int]]) -> s
         "' Формат ответа: 11 байт ASCII «[±]N.NNNN E [±]NN[ед.]», значение в СИ (Ф, См).",
     ]
     for direction, step, v_next, n_trigger in steps:
-        ru = "прямой" if direction == "forward" else "обратный"
+        ru = DIRECTION_TABLE[direction].short      # подпись — данные таблицы
         lines.append(f"' шаг {step} ({ru} ход): плато V_S = {v_next} В")
         for _ in range(n_trigger):
             lines += [
@@ -6458,7 +7503,9 @@ class PassportTab:
         var = tk.BooleanVar(value=value in self.state.config.directions)
 
         def toggle() -> None:
-            dirs = [d for d in ("forward", "reverse")
+            # Допустимые направления — ключи таблицы DIRECTION_TABLE (v1.5.0):
+            # семантика направлений — данные, не список в коде.
+            dirs = [d for d in DIRECTION_NAMES
                     if (self.fwd_var.get() and d == "forward") or
                        (self.rev_var.get() and d == "reverse")]
             if not dirs:
@@ -7201,22 +8248,26 @@ class HfSection:
                         else ("warn" if flags - {"HF_NOT_ON_PLATEAU", "HF_DC_MISMATCH",
                                                  "RC_INITIAL_GAP_SIGNIFICANT"} else "ok"))
         self.table.set_rows(rows, tags)
-        # Совместные кривые: C_sec (середины) + Cp (плато) + Gp
+        # Совместные кривые: C_sec (середины) + Cp (плато) + Gp.
+        # Цвета и подписи серий — ДАННЫЕ таблицы DIRECTION_TABLE (v1.5.0):
+        # подпись (short) и цвет ВЧ (colorHf) — у правила направления.
         self.plot.clear()
-        for direction, color, csec_color in (("forward", COLOR_OK, "#059669"),
-                                             ("reverse", COLOR_WARN, "#D97706")):
-            pts = [(p.vMid_V, p.cSec_F) for p in run.cvCurve if p.direction == direction]
-            self.plot.add_series(f"C_sec ({'прямой' if direction == 'forward' else 'обратный'})",
+        for rule in DIRECTION_TABLE.values():
+            pts = [(p.vMid_V, p.cSec_F) for p in run.cvCurve
+                   if p.direction == rule.direction]
+            self.plot.add_series(f"C_sec ({rule.short})",
                                  [p[0] for p in pts], [p[1] for p in pts],
-                                 color=csec_color, style="line")
-            hpts = [(p.vdc_V, p.cP_F) for p in run.hfCurve if p.direction == direction]
-            self.plot.add_series(f"Cp 1 МГц ({'прямой' if direction == 'forward' else 'обратный'})",
+                                 color=rule.colorHf, style="line")
+            hpts = [(p.vdc_V, p.cP_F) for p in run.hfCurve
+                    if p.direction == rule.direction]
+            self.plot.add_series(f"Cp 1 МГц ({rule.short})",
                                  [p[0] for p in hpts], [p[1] for p in hpts],
                                  color="#7C3AED", style="scatter")
         self.gplot.clear()
-        for direction in ("forward", "reverse"):
-            hpts = [(p.vdc_V, p.g_S) for p in run.hfCurve if p.direction == direction]
-            self.gplot.add_series(f"Gp ({'прямой' if direction == 'forward' else 'обратный'})",
+        for rule in DIRECTION_TABLE.values():
+            hpts = [(p.vdc_V, p.g_S) for p in run.hfCurve
+                    if p.direction == rule.direction]
+            self.gplot.add_series(f"Gp ({rule.short})",
                                   [p[0] for p in hpts], [p[1] for p in hpts],
                                   color="#7C3AED", style="bar")
         self.plot.render()
@@ -7906,21 +8957,22 @@ class ResultsTab:
             return
         self.cv_plot.clear()
         # Отчётные точки: прямой/обратный ход (непригодные — по флагу);
-        # защитные шаги рампы — отдельными сериями (isGuard, вне отчётного участка).
+        # защитные шаги рампы — отдельными сериями (isGuard, вне отчётного
+        # участка). Цвета и подписи — ДАННЫЕ таблицы DIRECTION_TABLE (v1.5.0).
         show_unus = self.show_unusable.get()
         show_guard = self.show_guard.get()
-        for direction, color in (("forward", COLOR_OK), ("reverse", COLOR_REV)):
-            pts = [p for p in run.cvCurve if p.direction == direction and
+        for rule in DIRECTION_TABLE.values():
+            pts = [p for p in run.cvCurve if p.direction == rule.direction and
                    (p.usable or show_unus) and not p.isGuard]
             self.cv_plot.add_series(
-                f"{'прямой' if direction == 'forward' else 'обратный'} ход",
+                f"{rule.short} ход",
                 [p.vMid_V for p in pts], [p.cSec_F for p in pts],
-                color=color, style="scatter", err=[p.uC_F for p in pts])
+                color=rule.colorCv, style="scatter", err=[p.uC_F for p in pts])
             if show_guard:
-                gpts = [p for p in run.cvCurve if p.direction == direction and p.isGuard]
+                gpts = [p for p in run.cvCurve if p.direction == rule.direction and p.isGuard]
                 if gpts:
                     self.cv_plot.add_series(
-                        f"{'прямой' if direction == 'forward' else 'обратный'} (защитный шаг)",
+                        f"{rule.short} (защитный шаг)",
                         [p.vMid_V for p in gpts], [p.cSec_F for p in gpts],
                         color="#94a3b8", style="scatter")
         if self.show_true.get():
@@ -9299,6 +10351,59 @@ def run_gui() -> int:
     return 0
 
 
+# ============================== Самопроверка таблиц (v1.5.0) ========================
+
+def run_self_checks(deep: bool = False) -> int:
+    """Прогон всех самопроверок таблиц и безопасных операций (ось самоприменения).
+
+    Таблица способна найти ошибки И В СЕБЕ, И В ПРОГРАММЕ ПОД ЕЁ
+    УПРАВЛЕНИЕМ — этот прогон и есть доказательство: (1) безопасные
+    операции (физический ноль < МЗР, ограничение шкалой, nan-отказ);
+    (2) таблица валидации (схема, покрытие полей dataclass, контрольные
+    точки операций, встречные декларации); (3) план ветвей с защитой
+    (таблица направлений + план по умолчанию: непрерывность рампы,
+    полнота циклов, границы ±200 В). Печатает находки; 0 — таблицы
+    согласованы с собой и с программой. Возвращает код возврата CLI."""
+    # План по умолчанию (cycles=1, forward+reverse) — типовой паспорт
+    # программы: план ветвей проверяется и как таблица, и как план.
+    default_plan = build_branch_plan(
+        MeasurementConfig(),
+        build_ramp_plan(MeasurementConfig(),
+                        _schedule_period_of(MeasurementConfig())))
+    sections: List[Tuple[str, Callable[[], List[str]]]] = [
+        ("безопасные операции (физический ноль < МЗР)",
+         lambda: self_check_safeops(deep)),
+        ("таблица валидации",
+         lambda: validation_self_check(False)),
+        ("таблица валидации, глубокая",
+         lambda: validation_self_check(True)),
+        ("план ветвей с защитой (таблица направлений)",
+         lambda: branch_plan_self_check(None)),
+        ("план ветвей с защитой (план типового паспорта)",
+         lambda: branch_plan_self_check(default_plan)),
+    ]
+    total = 0
+    for title, check in sections:
+        findings = check()
+        if findings:
+            total += len(findings)
+            print(f"[{title}] находок: {len(findings)}")
+            for f in findings:
+                print(f"  — {f}")
+        else:
+            print(f"[{title}] согласовано")
+    # Аудит покрытия таблицы — ЧИСЛА (зеро-инструмент: неполнота объявляется
+    # числом, а не молчанием): строки/покрытые поля/дыры по каждой области.
+    for scope, nums in val_coverage().items():
+        print(f"[покрытие {scope}] строк: {nums['строк']}, "
+              f"полей покрыто: {nums['полей_покрыто']}, дыр: {nums['дыр']}")
+    if total:
+        print(f"ИТОГО: {total} находок — таблицы нашли ошибки (в себе или в программе)")
+        return 1
+    print("ИТОГО: 0 находок — таблицы согласованы и с собой, и с программой")
+    return 0
+
+
 # ============================== CLI: офлайн-демонстрация ==============================
 
 def run_demo(output: Path, dut_label: str = "demo_qscv",
@@ -9484,7 +10589,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--r-bias-ohm", type=float, default=20000.0, metavar="R",
                         help="сопротивление DC-ветви штатного входа Е7-12 "
                              "(METHOD §2/§11, по умолчанию 20000)")
+    parser.add_argument("--self-check", action="store_true",
+                        help="самопроверка таблиц (валидация, план ветвей, "
+                             "безопасные операции): таблицы ищут ошибки в себе "
+                             "и в программе под их управлением; выход 0 — согласовано")
     args = parser.parse_args(argv)
+
+    if args.self_check:
+        return run_self_checks(deep=True)
 
     if args.demo is not None:
         cfg = None
