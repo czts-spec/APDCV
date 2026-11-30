@@ -21,7 +21,12 @@ export async function GET() {
       },
     });
     return NextResponse.json(rows);
-  } catch {
-    return NextResponse.json([]);
+  } catch (e) {
+    // Ошибка БД — НЕ молчаливый пустой список (v1.8.0): пустой список
+    // неотличим от «прогонов нет»; отказ базы виден (503).
+    return NextResponse.json(
+      { error: `База недоступна, список прогонов не прочитан: ${(e as Error).message}` },
+      { status: 503 },
+    );
   }
 }
