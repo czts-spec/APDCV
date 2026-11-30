@@ -1,0 +1,25 @@
+# Метаданные автономного скрипта qscvHF_b2910bl712.py (v1.8.0; версия = APP_VERSION
+# в скрипте — согласованность проверяется --self-check «версия pyproject.toml»).
+#
+# ЗАВИСИМОСТИ: только стандартная библиотека Python (проверено: numpy/scipy не
+# используются, tkinter — ленивый импорт для GUI, pyvisa — ленивый для приборов;
+# офлайн-режим работает без каких-либо установок).
+
+[project]
+name = "qscv-hf-b2910bl-e7-12"
+version = "1.8.0"
+description = "QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V (фемтофарады) + ВЧ C-V (Е7-12): автономный однофайловый скрипт (CLI + tkinter-GUI)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+# Для реальных приборов (офлайн-режим не требует):
+hardware = ["pyvisa>=1.14", "pyvisa-py>=0.7"]
+# Статический анализ (разработка):
+dev = ["bandit", "radon", "pyflakes"]
+
+[tool.bandit]
+# Скрипт — офлайн-инструмент оператора: assert используется по назначению
+# (самопроверки), eval/exec отсутствуют.
+skips = ["B101"]
