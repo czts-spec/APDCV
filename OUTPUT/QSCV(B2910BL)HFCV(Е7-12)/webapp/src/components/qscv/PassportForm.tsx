@@ -124,11 +124,15 @@ export default function PassportForm() {
           config.trigInterval_s,
         )}): измерения будут накладываться либо триггеры будут пропущены.`,
       );
-    else if (config.trigInterval_s > 0 && aperture.seconds > 0.9 * config.trigInterval_s)
+    else if (
+      config.trigInterval_s > 0 &&
+      aperture.seconds < config.trigInterval_s &&
+      aperture.seconds > 0.9 * config.trigInterval_s
+    )
       w.push(
         `Апертура (${formatSeconds(aperture.seconds)}) занимает более 90% периода таймера (${formatSeconds(
           config.trigInterval_s,
-        )}): вместе со служебным временем измерения возможна потеря триггеров (сверить по Programming Guide).`,
+        )}): вместе со служебным временем измерения возможна потеря триггеров (сверить по Programming Guide). Апертура, равная периоду (соседние окна без мёртвого времени), предупреждением не отмечается.`,
       );
     if (config.trigCount < config.tailPoints + 2)
       w.push(
