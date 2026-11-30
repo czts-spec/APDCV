@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { configRouteSchema, zodErrorText } from "@/lib/qscv/apiSchemas";
 
 export const dynamic = "force-dynamic";
 
@@ -12,28 +13,47 @@ export async function GET() {
     });
     return NextResponse.json(rows);
   } catch (e) {
-    return NextResponse.json([], { status: 200 });
+    // Ошибка БД — НЕ молчаливый пустой список (v1.8.0): пустой список
+    // неотличим от «конфигураций нет»; отказ базы виден (503).
+    return NextResponse.json(
+      { error: `База недоступна, список конфигураций не прочитан: ${(e as Error).message}` },
+      { status: 503 },
+    );
   }
 }
 
 export async function POST(req: NextRequest) {
+  let body: unknown;
   try {
-    const body = (await req.json()) as { config: unknown; dutLabel?: string };
-    if (!body || typeof body !== "object" || !body.config) {
-      return NextResponse.json({ error: "Требуется config" }, { status: 400 });
-    }
-    const cfg = body.config as { name?: string };
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
+  }
+  // Структурная проверка (v1.8.0): config — объект с именем; сырой JSON
+  // сохраняется как есть (полная доменная проверка — при загрузке в паспорт).
+  const parsed = configRouteSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: `Конфигурация: ${zodErrorText(parsed.error)}` },
+      { status: 400 },
+    );
+  }
+  const cfgData = parsed.data.config as { name?: string } | null;
+  if (!cfgData || typeof cfgData !== "object") {
+    return NextResponse.json({ error: "Требуется config (объект)" }, { status: 400 });
+  }
+  try {
     const row = await db.measurementConfig.create({
       data: {
-        name: String(cfg.name ?? "Без названия"),
-        data: JSON.stringify({ config: body.config, dutLabel: body.dutLabel ?? null }),
+        name: typeof cfgData.name === "string" && cfgData.name ? cfgData.name : "Без названия",
+        data: JSON.stringify({ config: parsed.data.config, dutLabel: parsed.data.dutLabel ?? null }),
       },
     });
     return NextResponse.json({ id: row.id });
   } catch (e) {
     return NextResponse.json(
       { error: `Не удалось сохранить конфигурацию: ${(e as Error).message}` },
-      { status: 400 },
+      { status: 500 },
     );
   }
 }
