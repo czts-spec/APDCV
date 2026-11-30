@@ -400,18 +400,24 @@ export const DEFAULT_CONFIG: MeasurementConfig = {
   speedMode: "manual",
   apertureMode: "seconds",
   nplc: 1,
-  aperture_s: 0.0008,
+  // Апертура == интервалу триггера: соседние окна без мёртвого времени —
+  // эталонный случай точного интегрирования §8 (парный анализ fwd/rev требует
+  // беспропускных окон; реальному прибору нужен запас на overhead — тогда
+  // включается учёт пропусков, см. ff-пресеты и README «Пропуски»).
+  aperture_s: 0.001,
   lineFreq_Hz: 50,
   trigInterval_s: 0.001,
-  trigCount: 100,
+  trigCount: 250,
   tranDelay_s: 0,
   acqDelay_s: 0,
   tranTime_s: 0.000001,
   preBias_V: 0,
   preBiasDuration_s: 0.3,
   settleDIdt_A_s: 0,
-  backgroundMode: "none",
-  tailPoints: 10,
+  // mean_tail — оценка утечки средним хвоста (демо-DUT с утечкой: без
+  // вычитания хвост не проходит допуск tailLimit при G·V > I_limit)
+  backgroundMode: "mean_tail",
+  tailPoints: 25,
   tailLimit_A: 1e-12,
   slopeLimit_A_s: 1e-10,
   kFactor: 1.96,
