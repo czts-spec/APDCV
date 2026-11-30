@@ -107,6 +107,10 @@ export function currentDut(dutLabel: string): DutModel {
 }
 
 export function defaultVerificationRequest(): VerificationRequest {
+  // Апертура == интервалу: соседние окна без мёртвого времени — весь заряд
+  // RC-эталона регистрируется, ошибка только шумовая (PASS по умолчанию).
+  // Мёртвое время между окнами теряет долю ~T_мёртв/τ экспоненциального
+  // хвоста — демонстрация чувствительности гейта §6 (см. README).
   return {
     refType: "rc",
     cRef_F: 1e-9,
@@ -114,7 +118,7 @@ export function defaultVerificationRequest(): VerificationRequest {
     dv_V: 0.02,
     timing: {
       interval_s: 0.001,
-      aperture_s: 0.0008,
+      aperture_s: 0.001,
       tranDelay_s: 0,
       acqDelay_s: 0,
       tranTime_s: 0.0001,
