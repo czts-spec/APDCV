@@ -2,37 +2,38 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { executeMeasurement } from "@/lib/qscv/engine";
 import { DUT_PRESETS, type E712Config, type MeasurementConfig } from "@/lib/qscv/types";
+import { runRouteSchema, zodErrorText } from "@/lib/qscv/apiSchemas";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
-  let cfg: MeasurementConfig;
-  let dutLabel: string | undefined;
-  let persist = true;
-  let seed = 31;
-  let e712: E712Config | null | undefined;
+  let body: unknown;
   try {
-    const body = (await req.json()) as {
-      config: MeasurementConfig;
-      dutLabel?: string;
-      persist?: boolean;
-      seed?: number;
-      e712?: E712Config | null; // совмещённый опыт QS+HF (Е7-12, ВЧ C–V)
-    };
-    cfg = body.config;
-    dutLabel = body.dutLabel;
-    persist = body.persist !== false;
-    if (typeof body.seed === "number" && isFinite(body.seed)) seed = body.seed;
-    e712 = body.e712;
+    body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Некорректное тело запроса" }, { status: 400 });
+    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
   }
+  // Структурная проверка схемы (v1.8.0): прежде тело приводилось `as T` —
+  // malformed-поля доходили до движка и падали непонятной ошибкой. Доменные
+  // правила (§5) проверяет validateConfig внутри executeMeasurement.
+  const parsed = runRouteSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: `Паспорт программы: ${zodErrorText(parsed.error)}` },
+      { status: 400 },
+    );
+  }
+  const cfg = parsed.data.config as MeasurementConfig;
+  const dutLabel = parsed.data.dutLabel;
+  const persist = parsed.data.persist !== false;
+  const seed = parsed.data.seed ?? 31;
+  const e712 = (parsed.data.e712 ?? null) as E712Config | null; // совмещённый опыт QS+HF (Е7-12)
 
   let runs;
   try {
     const dut = (dutLabel && DUT_PRESETS[dutLabel]) || DUT_PRESETS.demo_qscv;
-    runs = executeMeasurement(cfg, dut, seed, e712 ?? null);
+    runs = executeMeasurement(cfg, dut, seed, e712);
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 400 });
   }
@@ -57,7 +58,7 @@ export async function POST(req: NextRequest) {
       }
     } catch (e) {
       // Сохранение не должно ломать выполнение — вернуть результат с предупреждением.
-      return NextResponse.json(runs);
+      return NextResponse.json({ runs, warning: `Прогон не сохранён в базу: ${(e as Error).message}` });
     }
   }
   return NextResponse.json(runs);
