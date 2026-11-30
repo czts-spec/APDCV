@@ -155,6 +155,11 @@ export function rampInfoFromPlan(p: RampPlan): RampInfo {
 /**
  * Точки (плато) ветви от fromV к toV шагом vStep; последняя точка точно toV
  * (частичный шаг допустим — SMU может встать на произвольный уровень).
+ *
+ * Фантомный шаг: при точном делении пролёта накопление float оставляет
+ * «остаток» ~1e-17 В — дописывать его отдельным шагом нельзя (шаг с
+ * ΔV ≈ 0 даёт мусорное C = Q/ΔV): такой остаток прилипает к последней точке
+ * (порог — относительный, МЗР-масштаба), честный частичный шаг — как раньше.
  */
 export function branchPlateaus(fromV: number, toV: number, vStep: number): number[] {
   const pts = [fromV];
@@ -167,7 +172,15 @@ export function branchPlateaus(fromV: number, toV: number, vStep: number): numbe
     pts.push(v);
     if (pts.length > 100000) break; // защита от зацикливания
   }
-  if (pts[pts.length - 1] !== toV) pts.push(toV);
+  const last = pts[pts.length - 1];
+  if (last !== toV) {
+    const residue = Math.abs(toV - last);
+    if (residue <= 1e-9 * Math.max(1, Math.abs(toV), vStep)) {
+      pts[pts.length - 1] = toV; // вычислительный остаток: прилипить, шаг не плодить
+    } else {
+      pts.push(toV); // честный частичный шаг (доля шага)
+    }
+  }
   return pts;
 }
 
