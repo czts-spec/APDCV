@@ -6,6 +6,7 @@ import type {
   AnalyzeStepRow,
   AnalyzeResult,
 } from "@/lib/qscv/types";
+import { analyzeRouteSchema, zodErrorText } from "@/lib/qscv/apiSchemas";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -25,18 +26,23 @@ const DEFAULT_OPTIONS: AnalyzeOptions = {
 };
 
 export async function POST(req: NextRequest) {
-  let rows: AcquisitionRow[];
-  let options: AnalyzeOptions;
+  let body: unknown;
   try {
-    const body = (await req.json()) as { rows: AcquisitionRow[]; options?: Partial<AnalyzeOptions> };
-    rows = Array.isArray(body.rows) ? body.rows : [];
-    options = { ...DEFAULT_OPTIONS, ...(body.options ?? {}) };
+    body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Некорректное тело запроса" }, { status: 400 });
+    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
   }
-  if (rows.length === 0) {
-    return NextResponse.json({ error: "Нет строк данных (rows пуст)" }, { status: 400 });
+  // Структурная проверка схемы (v1.8.0): строки acquisition и опции —
+  // типизированные; прежде нечисловые поля падали внутри анализа.
+  const parsed = analyzeRouteSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: `Анализ: ${zodErrorText(parsed.error)}` },
+      { status: 400 },
+    );
   }
+  const rows = parsed.data.rows as AcquisitionRow[];
+  const options: AnalyzeOptions = { ...DEFAULT_OPTIONS, ...(parsed.data.options ?? {}) };
 
   // Группировка по (run, direction, step) с сохранением порядка появления.
   const groups = new Map<string, AcquisitionRow[]>();
