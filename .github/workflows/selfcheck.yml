@@ -1,0 +1,57 @@
+# CI: самопроверка автономного скрипта QSCV(B2910BL)HFCV(Е7-12)
+# — таблицы (валидация, план ветвей, безопасные операции) против самих себя;
+# — движок против ЭТАЛОННЫХ контрольных чисел (GOLDEN_DEMO_TABLE, seed 31);
+# — канонические демо-прогоны: коды возврата (0/0/3) и золотые файлы
+#   golden/ (байт-в-байт на той же платформе).
+# Полный тестовый набор = --self-check (без pytest: самопроверки скрипта и есть тесты).
+name: self-check
+
+on:
+  push:
+    paths:
+      - "OUTPUT/QSCV(B2910BL)HFCV(Е7-12)/**"
+      - ".github/workflows/selfcheck.yml"
+  pull_request:
+    paths:
+      - "OUTPUT/QSCV(B2910BL)HFCV(Е7-12)/**"
+      - ".github/workflows/selfcheck.yml"
+  workflow_dispatch:
+
+jobs:
+  qscv-selfcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Самопроверка таблиц + эталонный прогон движка
+        run: python3 "OUTPUT/QSCV(B2910BL)HFCV(Е7-12)/qscvHF_b2910bl712.py" --self-check
+
+      - name: Демо по умолчанию — гейт §6 PASS, код 0
+        run: python3 "OUTPUT/QSCV(B2910BL)HFCV(Е7-12)/qscvHF_b2910bl712.py" --demo "$RUNNER_TEMP/demo_default"
+
+      - name: README-команда ff_mos --hf — гейт §6 PASS (фФ-эталон), код 0
+        run: python3 "OUTPUT/QSCV(B2910BL)HFCV(Е7-12)/qscvHF_b2910bl712.py" --demo "$RUNNER_TEMP/demo_ff" --preset ff_mos --hf
+
+      - name: Гейт §6 с мёртвым временем — FAIL, код возврата 3
+        run: |
+          set +e
+          python3 "OUTPUT/QSCV(B2910BL)HFCV(Е7-12)/qscvHF_b2910bl712.py" --demo "$RUNNER_TEMP/demo_gate" --verify-deadtime 0.0002
+          code=$?
+          set -e
+          [ "$code" -eq 3 ] || { echo "ожидался код возврата 3 (гейт §6), получен $code"; exit 1; }
+
+      - name: Золотые файлы — байт-в-байт (metadata_*.json исключены: уникальные id/время)
+        run: |
+          diff -r --exclude="metadata_*.json" "OUTPUT/QSCV(B2910BL)HFCV(Е7-12)/golden/default" "$RUNNER_TEMP/demo_default"
+          diff -r --exclude="metadata_*.json" "OUTPUT/QSCV(B2910BL)HFCV(Е7-12)/golden/ff_mos_hf" "$RUNNER_TEMP/demo_ff"
+
+      - name: pyflakes + bandit (статический анализ)
+        run: |
+          pip install pyflakes bandit
+          python3 -m pyflakes "OUTPUT/QSCV(B2910BL)HFCV(Е7-12)/qscvHF_b2910bl712.py"
+          bandit -q -ll "OUTPUT/QSCV(B2910BL)HFCV(Е7-12)/qscvHF_b2910bl712.py"
