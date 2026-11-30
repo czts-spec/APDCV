@@ -73,20 +73,26 @@ export default function MeasurementPanel() {
     [runs],
   );
 
-  // Новый прогон — сброс воспроизведения
-  useEffect(() => {
+  // Новый прогон — сброс воспроизведения В РЕНДЕРЕ (паттерн React
+  // «adjusting state when props change»; setState-in-effect запрещён:
+  // рендер-петля). Подпись прогона — детерминированная строка его состава.
+  const runsSignature = useMemo(() => runs.map((r) => r.id).join("|"), [runs]);
+  const [resetSignature, setResetSignature] = useState(runsSignature);
+  if (resetSignature !== runsSignature) {
+    setResetSignature(runsSignature);
     setPlayIdx(0);
     setPlaying(runs.length > 0 && runs.some((r) => r.steps.length > 1));
-  }, [runs]);
+  }
 
-  // Такт воспроизведения
+  // Такт воспроизведения: продвижение и остановка — В ТАЙМЕРЕ (не в теле
+  // эффекта); эффект только планирует следующий такт
   useEffect(() => {
-    if (!playing) return;
-    if (playIdx >= allSteps.length - 1) {
-      setPlaying(false);
-      return;
-    }
-    const t = setTimeout(() => setPlayIdx((i) => Math.min(i + 1, allSteps.length - 1)), 500 / speed);
+    if (!playing || playIdx >= allSteps.length - 1) return;
+    const t = setTimeout(() => {
+      const next = playIdx + 1;
+      setPlayIdx(next);
+      if (next >= allSteps.length - 1) setPlaying(false);
+    }, 500 / speed);
     return () => clearTimeout(t);
   }, [playing, playIdx, speed, allSteps.length]);
 
