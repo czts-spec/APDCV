@@ -21,7 +21,7 @@
  *  - quasi_static_cv_B2910BL.md (SCPI), B2900B/BL Programming Guide / User's Guide
  *  - Kuhn 1970, Berglund 1966, Terman 1962 (§14)
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore, useState } from "react";
 import { useTheme } from "next-themes";
 import {
   Activity,
@@ -68,17 +68,23 @@ const SECTIONS: { id: string; n: string; label: string; icon: React.ReactNode; h
   { id: "reference", n: "9", label: "Справка", icon: <BookOpen className="h-4 w-4" />, hint: "§2–3, §8–11: термины, формулы, примеры" },
 ];
 
-/** Полный равномерный масштаб: viewport > 1280 → zoom = viewport/1280 (иначе 1). */
+/** Полный равномерный масштаб: viewport > 1280 → zoom = viewport/1280 (иначе 1).
+ *  useSyncExternalStore: значение читается подпиской на resize без установки
+ *  состояния в эффекте (setState-in-effect запрещён: рендер-петля). */
 function useViewportScale(): number {
-  const [scale, setScale] = useState(1);
-  useEffect(() => {
-    const upd = () => setScale(window.innerWidth > 1280 ? window.innerWidth / 1280 : 1);
-    upd();
-    window.addEventListener("resize", upd);
-    return () => window.removeEventListener("resize", upd);
+  const subscribe = useCallback((onChange: () => void) => {
+    window.addEventListener("resize", onChange);
+    return () => window.removeEventListener("resize", onChange);
   }, []);
-  return scale;
+  const getSnapshot = useCallback(
+    () => (window.innerWidth > 1280 ? window.innerWidth / 1280 : 1),
+    [],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, () => 1);
 }
+
+/** Подписка-пустышка для useSyncExternalStore без внешнего хранилища. */
+const emptySubscribe = () => () => {};
 
 /** Прокрутка документа к секции (якорная навигация вместо вкладок). */
 export { scrollToSection } from "@/lib/qscv/nav";
@@ -86,17 +92,18 @@ export { scrollToSection } from "@/lib/qscv/nav";
 export default function Home() {
   const { instrument, config, dutLabel, runs, allRuns, refreshRuns, setRuns, busy } = useQscvStore();
   const { theme, setTheme } = useTheme();
-  const [mounted, setMounted] = useState(false);
+  // Канонический признак «на клиенте» без установки состояния в эффекте:
+  // useSyncExternalStore c серверным снимком false (hydration-safe).
+  const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const [activeSection, setActiveSection] = useState<string>("equipment");
   const scale = useViewportScale();
 
   useEffect(() => {
-    setMounted(true);
-    // Загрузка паспорта прибора и списка прогонов
+    // Загрузка паспорта прибора и списка прогонов (ошибка БД видна, не молчит)
     api
       .getInstrument()
       .then((p) => useQscvStore.getState().setInstrument(p))
-      .catch(() => {});
+      .catch((e) => toast.error(`Паспорт прибора: база недоступна (${(e as Error).message})`));
     api
       .listRuns()
       .then((items) => refreshRuns(items.map((r) => ({ id: r.id, label: r.label, createdAt: r.createdAt }))))
