@@ -384,14 +384,14 @@ export function generateScpi(req: ScpiRequest): ScpiResult {
   }
 
   const notes = [
-    "Сверьте синтаксис и допустимые значения по B2900B/BL SCPI Command Reference для установленной версии прошивки (методика §14, №7).",
-    "Autozero и измерительные фильтры задаются по SCPI Command Reference — их синтаксис в Programming Guide не приведён (в паспорте программы §5 они фиксируются отдельными полями).",
-    "*WAI блокирует выполнение до завершения; время ответа VISA не является временем физического перехода (§6).",
-    "Период таймера (:TRIG:TIM) не равен апертуре; фактические границы окон [a_j, b_j] фиксируются в журнале §13.",
-    "Рампа физически шире отчётного участка на guardSteps шагов с каждой стороны: скользящее среднее и скорость на границах полны; защитные шаги идут в журнал с isGuard и в отчёт не включаются.",
-    "Защита Е7-12 — программная, только по данным SMU: детектор нелинейности I(V) (МНК по причинному окну, значимость a_p > k·σ(a_p), подтверждение) → однократный разворот рампы; на обратном ходу без успокоения — вердикт «DUT повреждён» и ускоренный возврат уровнями без измерений.",
-    "Команды сверены с B2900B/BL Series Programming Guide, Edition 1 и quasi_static_cv_B2910BL.md (документы в docs/foundation/).",
-    "До DUT выполнить опыт на известных C и RC (§6) — раздел «Верификация».",
+    "Verify syntax and allowed values against the B2900B/BL SCPI Command Reference for the installed firmware version (methodology §14, No. 7).",
+    "Autozero and measurement filters are set per the SCPI Command Reference — their syntax is not given in the Programming Guide (in the measurement passport §5 they are fixed by separate fields).",
+    "*WAI blocks execution until completion; the VISA response time is not the time of the physical transition (§6).",
+    "The timer period (:TRIG:TIM) is not equal to the aperture; the actual window boundaries [a_j, b_j] are recorded in the journal §13.",
+    "The ramp is physically wider than the reporting interval by guardSteps steps on each side: the moving average and the rate at the boundaries are complete; guard steps go to the journal with isGuard and are excluded from the report.",
+    "The E7-12 protection is software-only, driven by SMU data: an I(V) nonlinearity detector (least squares over a causal window, significance a_p > k·σ(a_p), confirmation) → one-shot ramp reversal; if it does not settle on the reverse sweep — verdict «DUT damaged» and accelerated return in steps without measurements.",
+    "Commands verified against B2900B/BL Series Programming Guide, Edition 1 and quasi_static_cv_B2910BL.md (documents in docs/foundation/).",
+    "Before the DUT, run the experiment on known C and RC references (§6) — the Verification panel.",
   ];
 
   return {

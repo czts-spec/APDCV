@@ -68,19 +68,19 @@ export interface RampPlan {
 
 /**
  * План рампы по паспорту программы и периоду шага из измерительного расписания.
- * Бросает Error с русским сообщением (маршрут /api/run вернёт 400).
+ * Бросает Error с сообщением (маршрут /api/run вернёт 400).
  */
 export function buildRampPlan(cfg: MeasurementConfig, schedulePeriod_s: number): RampPlan {
   if (!(schedulePeriod_s > 0)) {
-    throw new Error("Период шага из расписания должен быть > 0 с");
+    throw new Error("Schedule step period must be > 0 s");
   }
   const ramp = cfg.ramp;
-  if (!ramp || typeof ramp !== "object") throw new Error("Некорректная конфигурация рампы");
+  if (!ramp || typeof ramp !== "object") throw new Error("Invalid ramp configuration");
   const rate = ramp.rate_V_per_s;
-  if (!(rate > 0)) throw new Error("Скорость рампы должна быть > 0 В/с");
+  if (!(rate > 0)) throw new Error("Ramp rate must be > 0 V/s");
   const g = Math.round(ramp.guardSteps);
   if (!Number.isInteger(g) || g < 0 || g > 10) {
-    throw new Error("Вынос рампы guardSteps — целое 0..10 шагов (типично 3–4)");
+    throw new Error("Ramp guard guardSteps must be an integer 0..10 steps (typically 3–4)");
   }
   let vStep: number;
   let stepPeriod: number;
@@ -90,12 +90,12 @@ export function buildRampPlan(cfg: MeasurementConfig, schedulePeriod_s: number):
     stepPeriod = schedulePeriod_s;
     vStep = rate * stepPeriod;
     if (!(vStep > 0)) {
-      throw new Error("Скорость × период шага даёт неположительный ΔV — увеличьте скорость");
+      throw new Error("Ramp rate × step period yields non-positive ΔV — increase the rate");
     }
   } else {
     // ΔV и скорость — входы; требуемый период = ΔV/скорость.
     vStep = cfg.vStep_V;
-    if (!(vStep > 0)) throw new Error("Режим «шаг и скорость»: vStep_V должен быть > 0");
+    if (!(vStep > 0)) throw new Error("Step mode (ΔV and rate as inputs): vStep_V must be > 0");
     const desiredPeriod = vStep / rate;
     stepPeriod = Math.max(schedulePeriod_s, desiredPeriod);
     rateAchieved = desiredPeriod >= schedulePeriod_s * (1 - 1e-12);
@@ -386,35 +386,35 @@ export function windowPastOnset(
   return (vMid_V - vOnsetRef_V) * travelDir >= windowSteps * vStep_V - 1e-12;
 }
 
-/** Валидация рампы и защиты. Бросает Error с русским сообщением. */
+/** Валидация рампы и защиты. Бросает Error с сообщением. */
 export function validateRampProtection(cfg: MeasurementConfig): void {
   const bad = (msg: string): never => {
     throw new Error(msg);
   };
-  if (!cfg || typeof cfg !== "object") bad("Некорректный паспорт программы");
-  if (!cfg.ramp || typeof cfg.ramp !== "object") bad("Некорректная конфигурация рампы");
+  if (!cfg || typeof cfg !== "object") bad("Invalid measurement passport");
+  if (!cfg.ramp || typeof cfg.ramp !== "object") bad("Invalid ramp configuration");
   const r = cfg.ramp;
   if (r.mode !== "rate" && r.mode !== "step") {
-    bad("Режим рампы: «rate» (скорость — вход) или «step» (шаг и скорость — входы)");
+    bad("Ramp mode must be \"rate\" (rate as input) or \"step\" (ΔV and rate as inputs)");
   }
-  if (!(r.rate_V_per_s > 0)) bad("Скорость рампы должна быть > 0 В/с");
+  if (!(r.rate_V_per_s > 0)) bad("Ramp rate must be > 0 V/s");
   if (!Number.isInteger(r.guardSteps) || r.guardSteps < 0 || r.guardSteps > 10) {
-    bad("Вынос рампы guardSteps — целое 0..10 шагов (типично 3–4)");
+    bad("Ramp guard guardSteps must be an integer 0..10 steps (typically 3–4)");
   }
   if (!cfg.protection || typeof cfg.protection !== "object") {
-    bad("Некорректная конфигурация защиты");
+    bad("Invalid protection configuration");
   }
   const d = cfg.protection.detector;
-  if (!d || typeof d !== "object") bad("Некорректная конфигурация детектора защиты");
-  if (d.order !== 2 && d.order !== 3) bad("Порядок производной детектора: 2 или 3");
+  if (!d || typeof d !== "object") bad("Invalid protection detector configuration");
+  if (d.order !== 2 && d.order !== 3) bad("Detector derivative order must be 2 or 3");
   if (!Number.isInteger(d.windowSteps) || d.windowSteps < d.order + 2 || d.windowSteps > 12) {
     bad(
-      `Причинное окно детектора — целое ${d.order + 2}..12 шагов ` +
-        "(σ(a_p) требует минимум порядок+2 точек)",
+      `Detector causal window must be an integer ${d.order + 2}..12 steps ` +
+        "(σ(a_p) requires at least order+2 points)",
     );
   }
-  if (!(d.significance_k > 0)) bad("Порог значимости детектора k должен быть > 0");
+  if (!(d.significance_k > 0)) bad("Detector significance threshold k must be > 0");
   if (!Number.isInteger(d.confirmWindows) || d.confirmWindows < 1 || d.confirmWindows > 4) {
-    bad("Подтверждение детектора — целое 1..4 окон подряд");
+    bad("Detector confirmation must be an integer 1..4 consecutive windows");
   }
 }

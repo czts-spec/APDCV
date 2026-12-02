@@ -5,19 +5,26 @@
  *
  * ИНТЕРФЕЙС — «ПАНЕЛЬ ПРИБОРА + РАБОЧЕЕ МЕСТО» (instrument front panel +
  * dockable workbench), как Keysight EasyEXPERT, Quick I/V для B2900,
- * Keithley KickStart и лабораторные панели LabVIEW:
- *  - ПАНЕЛЬ ПРИБОРА (сверху, постоянна): Run / ■ Стоп и индикаторы состояния
- *    прибора всегда видны; живые показания программы (DUT, V, ΔV, апертура,
+ * Keithley KickStart и лабораторные панели LabVIEW.
+ *
+ * НЕПРЕРЫВНЫЙ ДОКУМЕНТ (v3.0): документ прокручивается целиком, а верхняя
+ * часть интерфейса ЗАКРЕПЛЕНА (CSS sticky):
+ *  - ПАНЕЛЬ ПРИБОРА (sticky top:0): Run / ■ Abort и индикаторы состояния
+ *    прибора всегда видны; Live-показания программы (DUT, V, ΔV, апертура,
  *    compliance);
- *  - РАБОЧЕЕ МЕСТО: ГРАФИК НАД НАСТРОЙКАМИ (верхняя зона — ResultsPanel:
- *    секущая C–V / QS+HF / 3D C_p(V,f)), поэтому живая кривая видна при
- *    изменении параметров в активной панели настроек (нижняя зона —
- *    MeasurementPanel и др.);
- *  - ДОК СЛЕВА: панели в порядке опыта (оборудование → паспорт →
+ *  - ГРАФИК (sticky ниже панели прибора): Live-кривая видна при изменении
+ *    параметров в активной панели настроек — панель настроек прокручивается
+ *    ПОД закреплённым графиком; высота зоны графика регулируется ручкой
+ *    (перетаскивание, запоминается);
+ *  - ДОК СЛЕВА (sticky): панели в порядке опыта (оборудование → паспорт →
  *    верификация → измерение → результаты → анализ → журнал → SCPI →
  *    справка) + сохранённые прогоны;
- *  - сплит зон графика/настроек — перетаскиваемый (react-resizable-panels),
- *    положение запоминается (autoSaveId).
+ *  - остальная часть интерфейса (панели настроек, футер) — обычный поток
+ *    документа: прокрутка естественная, футер прижат к низу (mt-auto).
+ *
+ * МУЛЬТИЯЗЫЧНОСТЬ: EN/RU, отдельные языковые файлы src/lib/i18n/{en,ru}/*;
+ * терминология прибора — англоязычная (Live, Run, Abort, Compliance) в обеих
+ * локалях; переключатель — на панели прибора; выбор хранится в localStorage.
  *
  * Полотно строго 1280 точек по горизонтали (как прежде): на экранах шире —
  * полный равномерный масштаб (CSS zoom), уже — горизонтальная прокрутка.
@@ -30,7 +37,7 @@
  *  - inbox/APD_LAYER/apd_layer_model.py — послойная модель APD (3D C_p(V,f))
  *  - Kuhn 1970, Berglund 1966, Terman 1962 (§14)
  */
-import { useCallback, useEffect, useSyncExternalStore, useState } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   Activity,
   BookOpen,
@@ -39,14 +46,15 @@ import {
   FlaskConical,
   Cpu,
   Gauge,
+  GripHorizontal,
   ScrollText,
   TerminalSquare,
 } from "lucide-react";
-import { useQscvStore } from "@/lib/store";
+import { useQscvStore, LANG_STORAGE_KEY } from "@/lib/store";
+import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/qscv/api-client";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { toast } from "sonner";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { cn } from "@/lib/utils";
 
 import FrontPanel from "@/components/qscv/FrontPanel";
@@ -64,16 +72,16 @@ import { scrollToSection } from "@/lib/qscv/nav";
 import type { TabId } from "@/lib/store";
 
 /** Панели дока — в порядке опыта. Идентификаторы = TabId стора. */
-const SECTIONS: { id: TabId; n: string; label: string; icon: React.ReactNode; hint: string }[] = [
-  { id: "equipment", n: "1", label: "Оборудование", icon: <Cable className="h-4 w-4" />, hint: "§4: паспорт прибора, подключение, self-cal; Е7-12 — собственный VISA-ресурс" },
-  { id: "passport", n: "2", label: "Паспорт программы", icon: <ClipboardList className="h-4 w-4" />, hint: "§5: параметры до запуска; рампа (режим, скорость, вынос), защита Е7-12" },
-  { id: "verification", n: "3", label: "Верификация", icon: <FlaskConical className="h-4 w-4" />, hint: "§6: проверка временного режима на C и RC" },
-  { id: "measurement", n: "4", label: "Измерение", icon: <Activity className="h-4 w-4" />, hint: "§7: SMU B2910BL — пошаговый регламент; ВЧ опция (Е7-12) — совмещённый опыт QS+HF" },
-  { id: "results", n: "5", label: "Результаты", icon: <Gauge className="h-4 w-4" />, hint: "§8–12: заряд, C–V, хвост, энергия, неопределённость; точка разворота защиты" },
-  { id: "analysis", n: "6", label: "Анализ данных", icon: <Cpu className="h-4 w-4" />, hint: "qscv_final: фиты, пропуски, fwd/rev" },
-  { id: "journal", n: "7", label: "Журнал CSV", icon: <ScrollText className="h-4 w-4" />, hint: "§13: строка на апертуру, экспорт/импорт; защитные шаги с isGuard" },
-  { id: "scpi", n: "8", label: "SCPI-скрипт", icon: <TerminalSquare className="h-4 w-4" />, hint: "Проверенные команды B2900B/BL; рампа с выносом и защита-разворот" },
-  { id: "reference", n: "9", label: "Справка", icon: <BookOpen className="h-4 w-4" />, hint: "§2–3, §8–11: термины, формулы, примеры" },
+const SECTIONS: { id: TabId; n: string; icon: React.ReactNode }[] = [
+  { id: "equipment", n: "1", icon: <Cable className="h-4 w-4" /> },
+  { id: "passport", n: "2", icon: <ClipboardList className="h-4 w-4" /> },
+  { id: "verification", n: "3", icon: <FlaskConical className="h-4 w-4" /> },
+  { id: "measurement", n: "4", icon: <Activity className="h-4 w-4" /> },
+  { id: "results", n: "5", icon: <Gauge className="h-4 w-4" /> },
+  { id: "analysis", n: "6", icon: <Cpu className="h-4 w-4" /> },
+  { id: "journal", n: "7", icon: <ScrollText className="h-4 w-4" /> },
+  { id: "scpi", n: "8", icon: <TerminalSquare className="h-4 w-4" /> },
+  { id: "reference", n: "9", icon: <BookOpen className="h-4 w-4" /> },
 ];
 
 /** Полный равномерный масштаб: viewport > 1280 → zoom = viewport/1280 (иначе 1).
@@ -91,8 +99,33 @@ function useViewportScale(): number {
   return useSyncExternalStore(subscribe, getSnapshot, () => 1);
 }
 
-/** Подписка-пустышка для useSyncExternalStore без внешнего хранилища. */
-const emptySubscribe = () => () => {};
+/** Высота закреплённой зоны графика: localStorage + диапазон. */
+const GRAPH_H_KEY = "qscv-graph-h";
+const GRAPH_H_MIN = 280;
+function clampGraphH(v: number, vhCanvas: number): number {
+  const max = Math.max(GRAPH_H_MIN + 60, vhCanvas - 260);
+  return Math.min(Math.max(v, GRAPH_H_MIN), Math.min(900, max));
+}
+function canvasViewportHeight(): number {
+  if (typeof window === "undefined") return 900;
+  const zoom = window.innerWidth > 1280 ? window.innerWidth / 1280 : 1;
+  return window.innerHeight / zoom;
+}
+
+/** Текущая высота закреплённой зоны графика — из CSS-переменной (DOM-уровень). */
+function readGraphH(): number {
+  if (typeof window === "undefined") return 440;
+  const raw = getComputedStyle(document.documentElement).getPropertyValue("--qscv-graph-h").trim();
+  const v = parseFloat(raw);
+  return Number.isFinite(v) && v > 0 ? v : 440;
+}
+
+/** Записать высоту закреплённой зоны графика в CSS-переменную (с клампом). */
+function applyGraphH(h: number): number {
+  const clamped = clampGraphH(h, canvasViewportHeight());
+  document.documentElement.style.setProperty("--qscv-graph-h", `${clamped}px`);
+  return clamped;
+}
 
 export default function Home() {
   const instrument = useQscvStore((s) => s.instrument);
@@ -104,18 +137,97 @@ export default function Home() {
   const refreshRuns = useQscvStore((s) => s.refreshRuns);
   const busy = useQscvStore((s) => s.busy);
   const scale = useViewportScale();
+  const { t } = useI18n();
+
+  // Высота закреплённой зоны графика живёт В CSS-переменной --qscv-graph-h
+  // (DOM-уровень, без state): и перетаскивание ручки, и стрелки меняют её
+  // императивно — без ререндеров на каждый mousemove.
+  const headerRef = useRef<HTMLElement>(null);
+  const dragRef = useRef<{ startY: number; startH: number; zoom: number } | null>(null);
+
+  // язык из localStorage (без рассинхронизации SSR: эффект после монтирования)
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
+      const s = useQscvStore.getState();
+      if ((saved === "en" || saved === "ru") && s.lang !== saved) s.setLang(saved);
+    } catch {
+      // приватный режим — остаётся значение по умолчанию
+    }
+  }, []);
+
+  // высота закреплённой зоны графика: восстановление из localStorage → CSS-var
+  useEffect(() => {
+    let h = 440;
+    try {
+      const saved = Number(window.localStorage.getItem(GRAPH_H_KEY));
+      if (Number.isFinite(saved) && saved > 0) h = saved;
+    } catch {
+      // нет доступа — значение по умолчанию
+    }
+    applyGraphH(h);
+  }, []);
+
+  // высота панели прибора → CSS-переменная sticky-смещений (док, график)
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const apply = () => {
+      document.documentElement.style.setProperty("--qscv-sticky-top", `${el.offsetHeight + 8}px`);
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // высота вьюпорта В КААНВЕ (с учётом zoom) — для max-h дока/графика
+  useEffect(() => {
+    const apply = () => {
+      document.documentElement.style.setProperty("--qscv-vh-canvas", `${canvasViewportHeight()}px`);
+    };
+    apply();
+    window.addEventListener("resize", apply);
+    return () => window.removeEventListener("resize", apply);
+  }, []);
+
+  // перетаскивание ручки высоты закреплённого графика (CSS-var, без state)
+  const onHandlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragRef.current = { startY: e.clientY, startH: readGraphH(), zoom: scale };
+    },
+    [scale],
+  );
+  const onHandlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const delta = (e.clientY - d.startY) / d.zoom; // канва-пиксели (с учётом zoom)
+    applyGraphH(d.startH + delta);
+  }, []);
+  const onHandlePointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      window.localStorage.setItem(GRAPH_H_KEY, String(readGraphH()));
+    } catch {
+      // приватный режим — без сохранения
+    }
+  }, []);
 
   useEffect(() => {
     // Загрузка паспорта прибора и списка прогонов (ошибка БД видна, не молчит)
     api
       .getInstrument()
       .then((p) => useQscvStore.getState().setInstrument(p))
-      .catch((e) => toast.error(`Паспорт прибора: база недоступна (${(e as Error).message})`));
+      .catch((e) => toast.error(t("toast.instrumentDbError", { error: (e as Error).message })));
     api
       .listRuns()
       .then((items) => refreshRuns(items.map((r) => ({ id: r.id, label: r.label, createdAt: r.createdAt }))))
       .catch(() => {});
-  }, [refreshRuns]);
+  }, [refreshRuns, t]);
 
   const openRun = useCallback(
     async (id: string) => {
@@ -124,17 +236,17 @@ export default function Home() {
         const run = await api.getRun(id);
         setRuns([run]);
         scrollToSection("results");
-        toast.success(`Прогон загружен: ${run.label}`);
+        toast.success(t("toast.runLoaded", { label: run.label }));
       } catch (e) {
-        toast.error(`Не удалось загрузить прогон: ${(e as Error).message}`);
+        toast.error(t("toast.runLoadError", { error: (e as Error).message }));
       } finally {
         useQscvStore.getState().setBusy(null);
       }
     },
-    [setRuns],
+    [setRuns, t],
   );
 
-  // Активная панель нижней зоны (график — всегда над ней)
+  // Активная панель нижней (прокручиваемой) зоны — график закреплён над ней
   const panel = (() => {
     switch (activeTab) {
       case "equipment":
@@ -163,22 +275,31 @@ export default function Home() {
   return (
     <div className="min-h-screen bg-background" style={{ zoom: scale }}>
       {/* Полотно строго 1280 точек; компоновка фиксирована; масштаб — только полный */}
-      <div className="flex h-screen w-[1280px] flex-col overflow-hidden bg-background">
-        {/* ПАНЕЛЬ ПРИБОРА — постоянно видимые Run/■ Стоп + индикаторы */}
-        <FrontPanel />
+      <div className="flex min-h-screen w-[1280px] flex-col bg-background">
+        {/* ПАНЕЛЬ ПРИБОРА — закреплена (sticky): Run/■ Abort + индикаторы всегда видны */}
+        <header ref={headerRef} className="sticky top-0 z-40">
+          <FrontPanel />
+        </header>
 
-        <div className="flex min-h-0 flex-1 items-stretch">
-          {/* ДОК СЛЕВА: панели в порядке опыта + сохранённые прогоны */}
-          <nav aria-label="Панели рабочего места" className="flex w-56 shrink-0 flex-col overflow-y-auto border-r bg-card/50 p-3">
+        <div className="flex flex-1 items-start gap-3 p-3">
+          {/* ДОК СЛЕВА — закреплён ниже панели прибора: панели в порядке опыта + прогоны */}
+          <nav
+            aria-label={t("page.panelsAria")}
+            className="qscv-scroll sticky z-30 w-56 shrink-0 self-start overflow-y-auto rounded-md border bg-card/60 p-3"
+            style={{
+              top: "var(--qscv-sticky-top, 120px)",
+              maxHeight: "calc(var(--qscv-vh-canvas, 900px) - var(--qscv-sticky-top, 120px) - 12px)",
+            }}
+          >
             <div className="px-2 pb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-              Панели (порядок опыта)
+              {t("page.dockTitle")}
             </div>
             <div className="flex flex-col gap-0.5">
               {SECTIONS.map((s) => (
                 <button
                   key={s.id}
                   onClick={() => scrollToSection(s.id)}
-                  title={s.hint}
+                  title={t(`nav.${s.id}.hint`)}
                   className={cn(
                     "flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] font-medium transition-colors",
                     "hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -187,14 +308,14 @@ export default function Home() {
                 >
                   <span className="w-4 text-center font-mono text-[11px] text-muted-foreground/70">{s.n}</span>
                   {s.icon}
-                  <span className="whitespace-nowrap">{s.label}</span>
+                  <span className="whitespace-nowrap">{t(`nav.${s.id}.label`)}</span>
                 </button>
               ))}
             </div>
             {allRuns.length > 0 && (
               <div className="mt-3 border-t pt-2">
                 <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  Сохранённые прогоны
+                  {t("page.savedRuns")}
                 </div>
                 <div className="max-h-56 overflow-y-auto">
                   {allRuns.map((r) => (
@@ -210,47 +331,76 @@ export default function Home() {
                 </div>
               </div>
             )}
-            <div className="mt-auto px-2 pt-3 text-[10px] leading-snug text-muted-foreground/70">
-              График — над настройками; перетащите разделитель зон, чтобы изменить долю графика.
+            <div className="px-2 pt-3 text-[10px] leading-snug text-muted-foreground/70">
+              {t("page.dockNote")}
             </div>
           </nav>
 
-          {/* РАБОЧЕЕ МЕСТО: график (верх) / настройки (низ), сплит перетаскивается */}
-          <main className="flex min-w-0 flex-1 flex-col p-3">
-            <ResizablePanelGroup direction="vertical" autoSaveId="qscv-workbench-split" className="min-h-0 flex-1">
-              <ResizablePanel defaultSize={55} minSize={20}>
-                <section
-                  aria-label="Графики — верхняя зона рабочего места"
-                  className="flex h-full min-h-0 flex-col rounded-md border bg-card p-3"
-                >
-                  <GraphZone />
-                </section>
-              </ResizablePanel>
-              <ResizableHandle withHandle />
-              <ResizablePanel defaultSize={45} minSize={15}>
-                <section
-                  id="workbench-panel-zone"
-                  aria-label="Активная панель настроек — нижняя зона рабочего места"
-                  className="qscv-scroll h-full min-h-0 overflow-y-auto rounded-md border bg-background p-4"
-                >
-                  {panel}
-                </section>
-              </ResizablePanel>
-            </ResizablePanelGroup>
+          {/* РАБОЧЕЕ МЕСТО: непрерывный документ.
+              График — закреплён (sticky) над настройками: Live-кривая видна,
+              панель настроек прокручивается под ним. */}
+          <main className="flex min-w-0 flex-1 flex-col">
+            <section
+              aria-label={t("page.graphZoneAria")}
+              className="sticky z-20 rounded-md border bg-card shadow-md"
+              style={{ top: "var(--qscv-sticky-top, 120px)" }}
+            >
+              <div className="p-3" style={{ height: "var(--qscv-graph-h, 440px)" }}>
+                <GraphZone />
+              </div>
+              {/* ручка высоты закреплённой зоны графика */}
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                tabIndex={0}
+                onPointerDown={onHandlePointerDown}
+                onPointerMove={onHandlePointerMove}
+                onPointerUp={onHandlePointerUp}
+                onPointerCancel={onHandlePointerUp}
+                onKeyDown={(e) => {
+                  // доступность: стрелки меняют высоту зоны графика
+                  if (e.key === "ArrowDown") applyGraphH(readGraphH() + 24);
+                  else if (e.key === "ArrowUp") applyGraphH(readGraphH() - 24);
+                  else return;
+                  e.preventDefault();
+                }}
+                className="group flex h-4 cursor-row-resize touch-none select-none items-center justify-center border-t bg-card/60 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                title={t("graph.resizeHint")}
+                aria-label={t("graph.resize")}
+              >
+                <GripHorizontal className="h-3.5 w-3.5 text-muted-foreground/40 group-hover:text-muted-foreground" />
+              </div>
+            </section>
+
+            {/* АКТИВНАЯ ПАНЕЛЬ — прокручивается вместе с документом */}
+            <section
+              id="workbench-panel-zone"
+              aria-label={t("page.panelZoneAria")}
+              className="qscv-scroll mt-3 rounded-md border bg-background p-4"
+              style={{
+                scrollMarginTop:
+                  "calc(var(--qscv-sticky-top, 120px) + var(--qscv-graph-h, 440px) + 48px)",
+              }}
+            >
+              {panel}
+            </section>
           </main>
         </div>
 
-        {/* Футер — прижат к низу рабочего места */}
+        {/* Футер — прижат к низу непрерывного документа (mt-auto) */}
         <footer className="mt-auto border-t bg-card">
           <div className="flex flex-col gap-1 px-4 py-2 text-[11px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
             <div>
-              {instrument.model || "B2910BL"} · {instrument.wiring === "4w" ? "4-проводная схема (Force/Sense HI → затвор)" : "2-проводная схема"} ·{" "}
-              {config.protocol === "aperture_charge" ? "Протокол B: зарядовый (апертуры)" : "Протокол A: линейная развёртка (Кун)"}
+              {instrument.model || "B2910BL"} ·{" "}
+              {instrument.wiring === "4w" ? t("page.footer.wiring4") : t("page.footer.wiring2")} ·{" "}
+              {config.protocol === "aperture_charge" ? t("page.footer.protocolB") : t("page.footer.protocolA")}
             </div>
             <div className="font-mono">
-              DUT: {dutLabel} · I<sub>comp</sub> {(config.iCompliance_A * 1e6).toPrecision(3)} мкА · рампа:{" "}
-              {config.ramp?.mode === "step" ? "шаг+скорость" : "скорость"} {config.ramp?.rate_V_per_s ?? "—"} В/с · вынос{" "}
-              {config.ramp?.guardSteps ?? "—"} шагов
+              {t("page.footer.dut")}: {dutLabel} · {t("page.footer.icomp")}{" "}
+              {(config.iCompliance_A * 1e6).toPrecision(3)} µA · {t("page.footer.ramp")}:{" "}
+              {config.ramp?.mode === "step" ? t("page.footer.rampStep") : t("page.footer.rampRate")}{" "}
+              {config.ramp?.rate_V_per_s ?? "—"} V/s ·{" "}
+              {t("page.footer.guardSteps", { n: config.ramp?.guardSteps ?? "—" })}
             </div>
           </div>
         </footer>

@@ -31,13 +31,13 @@ export function apertureFromConfig(cfg: MeasurementConfig): number {
     case "manual":
       if (cfg.apertureMode === "nplc") {
         if (!(cfg.lineFreq_Hz > 0)) {
-          throw new Error("Некорректная частота сети (lineFreq_Hz должна быть > 0)");
+          throw new Error("Invalid line frequency (lineFreq_Hz must be > 0)");
         }
         return cfg.nplc / cfg.lineFreq_Hz;
       }
       return cfg.aperture_s;
     default:
-      throw new Error(`Неизвестный speedMode: ${String(cfg.speedMode)}`);
+      throw new Error(`Unknown speedMode: ${String(cfg.speedMode)}`);
   }
 }
 
@@ -53,18 +53,18 @@ export function apertureFromConfig(cfg: MeasurementConfig): number {
 export function apertureTimes(cfg: MeasurementConfig): { a: number[]; b: number[] } {
   const aperture = apertureFromConfig(cfg);
   if (!(aperture > 0) || !isFinite(aperture)) {
-    throw new Error(`Некорректная длительность апертуры: ${aperture} с`);
+    throw new Error(`Invalid aperture duration: ${aperture} s`);
   }
   if (cfg.protocol === "kuhn_staircase") {
     return { a: [cfg.acqDelay_s], b: [cfg.acqDelay_s + aperture] };
   }
   if (cfg.trigCount < 1) {
-    throw new Error("trigCount должен быть ≥ 1");
+    throw new Error("trigCount must be ≥ 1");
   }
   if (aperture > cfg.trigInterval_s) {
     throw new Error(
-      `Длительность апертуры (${aperture.toFixed(6)} с) превышает период триггера ` +
-        `(${cfg.trigInterval_s.toFixed(6)} с): уменьшите апертуру или увеличьте интервал`,
+      `Aperture duration (${aperture.toFixed(6)} s) exceeds the trigger interval ` +
+        `(${cfg.trigInterval_s.toFixed(6)} s): reduce the aperture or increase the interval`,
     );
   }
   const a: number[] = [];

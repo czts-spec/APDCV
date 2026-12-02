@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Maximize2, ZoomIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 type AxisScale = "linear" | "log";
@@ -47,6 +48,7 @@ export default function InteractiveChart({
   zoomHint,
   children,
 }: InteractiveChartProps) {
+  const { t } = useI18n();
   const wrapRef = useRef<HTMLDivElement>(null);
   const [xDomain, setXDomain] = useState<[number, number]>(xBounds);
   const [xScale, setXScale] = useState<AxisScale>("linear");
@@ -149,7 +151,7 @@ export default function InteractiveChart({
         <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <ZoomIn className="h-3.5 w-3.5" />
           <span>
-            колесо — зум · перетаскивание{panning ? " (тянем)" : ""} — панорама · двойной щелчок — сброс
+            {t("chart.hint.wheel")} · {panning ? t("chart.hint.panActive") : t("chart.hint.pan")} · {t("chart.hint.reset")}
             {zoomHint ? ` · ${zoomHint}` : ""}
           </span>
         </div>
@@ -160,9 +162,9 @@ export default function InteractiveChart({
               size="sm"
               className="h-7 px-2 text-[11px]"
               onClick={toggleXLog}
-              aria-label="Переключить ось X лин/лог"
+              aria-label={t("chart.scale.xAria")}
             >
-              X: {xScale === "log" ? "лог" : "лин"}
+              X: {xScale === "log" ? t("chart.scale.log") : t("chart.scale.lin")}
             </Button>
           )}
           {allowYLog && (
@@ -171,9 +173,9 @@ export default function InteractiveChart({
               size="sm"
               className="h-7 px-2 text-[11px]"
               onClick={() => setYScale(yScale === "linear" ? "log" : "linear")}
-              aria-label="Переключить ось Y лин/лог"
+              aria-label={t("chart.scale.yAria")}
             >
-              Y: {yScale === "log" ? "лог" : "лин"}
+              Y: {yScale === "log" ? t("chart.scale.log") : t("chart.scale.lin")}
             </Button>
           )}
           <Button
@@ -185,8 +187,8 @@ export default function InteractiveChart({
               setXScale("linear");
               setYScale("linear");
             }}
-            aria-label="Сбросить масштаб графика"
-            title="Сброс зума и шкал"
+            aria-label={t("chart.resetAria")}
+            title={t("chart.resetTitle")}
           >
             <Maximize2 className="h-3.5 w-3.5" />
           </Button>

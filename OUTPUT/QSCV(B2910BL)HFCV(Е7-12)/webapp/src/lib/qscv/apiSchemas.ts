@@ -16,11 +16,11 @@ import { z } from "zod";
 // ============================== Примитивы ==============================
 
 const finiteNumber = z.number().refine((v) => Number.isFinite(v), {
-  message: "должно быть конечным числом",
+  message: "must be a finite number",
 });
 
 const nonNegativeNumber = finiteNumber.pipe(
-  z.number().refine((v) => v >= 0, { message: "должно быть ≥ 0" }),
+  z.number().refine((v) => v >= 0, { message: "must be ≥ 0" }),
 );
 
 // ============================== Паспорт прибора (§4) ==============================
@@ -248,6 +248,6 @@ export const configRouteSchema = z.object({
 /** Ошибки схемы → один текст (поля через «; ») для ответа 400. */
 export function zodErrorText(error: z.ZodError): string {
   return error.issues
-    .map((issue) => `${issue.path.join(".") || "(корень)"}: ${issue.message}`)
+    .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
     .join("; ");
 }

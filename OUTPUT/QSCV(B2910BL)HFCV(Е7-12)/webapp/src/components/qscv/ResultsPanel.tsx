@@ -24,6 +24,7 @@ import {
   YAxis,
 } from "recharts";
 import { useQscvStore } from "@/lib/store";
+import { useI18n, type TFn } from "@/lib/i18n";
 import { api } from "@/lib/qscv/api-client";
 import { FLAG_DESCRIPTIONS, type StepResult } from "@/lib/qscv/types";
 import { formatAmps, formatCoulombs, formatFarads, formatJoules, formatSci, formatSeconds, formatVolts } from "@/lib/qscv/format";
@@ -42,8 +43,8 @@ const ORANGE = "#f97316";
 const GRAY = "#71717a";
 const AMBER = "#d97706";
 
-function runLabel(r: { direction: string; cycle: number }): string {
-  return `${r.direction === "forward" ? "Прямой ход" : "Обратный ход"}, цикл ${r.cycle}`;
+function runLabel(r: { direction: string; cycle: number }, t: TFn): string {
+  return t("results.runBadge", { dir: directionLabel(r.direction, t), n: r.cycle });
 }
 
 function msTick(v: number): string {
@@ -57,6 +58,7 @@ export default function ResultsPanel() {
   const allRuns = useQscvStore((s) => s.allRuns);
   const busy = useQscvStore((s) => s.busy);
   const setBusy = useQscvStore((s) => s.setBusy);
+  const { lang, t } = useI18n();
 
   const [runIdx, setRunIdx] = useState(0);
   const [stepIdx, setStepIdx] = useState(0);
@@ -81,9 +83,9 @@ export default function ResultsPanel() {
       setRuns([r]);
       setRunIdx(0);
       setStepIdx(0);
-      toast.success(`Прогон загружен: ${r.label}`);
+      toast.success(t("results.loadRun.done", { label: r.label }));
     } catch (e) {
-      toast.error(`Не удалось загрузить прогон: ${(e as Error).message}`);
+      toast.error(t("results.loadRun.fail", { msg: (e as Error).message }));
     } finally {
       setLoadingRunId(null);
       setBusy(null);
@@ -156,23 +158,18 @@ export default function ResultsPanel() {
   if (!run) {
     return (
       <div className="space-y-4">
-        <PanelHeader
-          title="Результаты"
-          subtitle="Методика §8–12: заряд перехода, секущая C–V, хвост, энергия, неопределённость"
-        />
+        <PanelHeader title={t("results.title")} subtitle={t("results.subtitle")} />
         <Card>
           <CardContent className="flex flex-col items-center gap-2 py-10 text-center">
             <FolderOpen className="h-8 w-8 text-muted-foreground/50" />
-            <p className="text-sm text-muted-foreground">
-              Запустите измерение (▶ на панели прибора) или загрузите сохранённый прогон — кривая появится в верхней зоне.
-            </p>
+            <p className="text-sm text-muted-foreground">{t("results.empty.hint")}</p>
           </CardContent>
         </Card>
         {allRuns.length > 0 && (
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm">Сохранённые прогоны</CardTitle>
-              <CardDescription>Загрузка из базы данных журнала (§13)</CardDescription>
+              <CardTitle className="text-sm">{t("results.saved.title")}</CardTitle>
+              <CardDescription>{t("results.saved.desc")}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
               {allRuns.map((r) => (
@@ -180,12 +177,12 @@ export default function ResultsPanel() {
                   <div className="min-w-0">
                     <div className="truncate text-sm">{r.label}</div>
                     <div className="text-[11px] text-muted-foreground">
-                      {new Date(r.createdAt).toLocaleString("ru-RU")}
+                      {new Date(r.createdAt).toLocaleString(lang === "ru" ? "ru-RU" : "en-GB")}
                     </div>
                   </div>
                   <Button variant="outline" size="sm" onClick={() => loadRun(r.id)} disabled={busy !== null}>
                     {loadingRunId === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                    Загрузить
+                    {t("results.saved.load")}
                   </Button>
                 </div>
               ))}
@@ -202,10 +199,7 @@ export default function ResultsPanel() {
 
   return (
     <div className="space-y-4">
-      <PanelHeader
-        title="Результаты"
-        subtitle="Методика §8–12: заряд перехода, секущая C–V, хвост, энергия, неопределённость"
-      />
+      <PanelHeader title={t("results.title")} subtitle={t("results.subtitle")} />
 
       {/* Выбор прогона */}
       <Card>
@@ -223,7 +217,7 @@ export default function ResultsPanel() {
                       setStepIdx(0);
                     }}
                   >
-                    {runLabel(r)}
+                    {runLabel(r, t)}
                   </Button>
                 ))}
               </div>
@@ -239,24 +233,28 @@ export default function ResultsPanel() {
                   )}
                 >
                   {run.stopReason === "PROTECTION_DUT_DAMAGED"
-                    ? `вердикт защиты: DUT повреждён (шаг ${run.protection?.damagedStep ?? "—"})`
-                    : `разворот защиты на ${run.protection?.triggerV_V?.toPrecision(4) ?? "—"} В (однократный)`}
+                    ? t("results.badge.damaged", { step: run.protection?.damagedStep ?? "—" })
+                    : t("results.badge.reversal", { v: run.protection?.triggerV_V?.toPrecision(4) ?? "—" })}
                 </Badge>
               ) : (
                 <Badge variant="outline" className="border-red-500/60 text-red-600 dark:text-red-400">
-                  остановлен: {stopReasonText(run.stopReason)}
+                  {t("results.badge.stopped", { reason: stopReasonText(run.stopReason, t) })}
                 </Badge>
               ))}
             {run.reversal && (
               <Badge variant="outline" className="border-amber-500/40 text-amber-700/90 dark:text-amber-400/90">
-                ветвь начата защитой от {run.reversal.v_V.toPrecision(4)} В
+                {t("results.badge.reversalFrom", { v: run.reversal.v_V.toPrecision(4) })}
               </Badge>
             )}
           </div>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <span>
-              {run.protocol === "aperture_charge" ? "протокол B" : "протокол A"} · шагов {run.steps.length} · пригодно{" "}
-              {usableCount}/{run.cvCurve.length}
+              {t("results.summary", {
+                proto: t(run.protocol === "aperture_charge" ? "results.protoB" : "results.protoA"),
+                n: run.steps.length,
+                ok: usableCount,
+                total: run.cvCurve.length,
+              })}
             </span>
           </div>
         </CardContent>
@@ -271,26 +269,27 @@ export default function ResultsPanel() {
           <CardHeader>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <CardTitle className="text-sm">Защита Е7-12 — телеметрия детектора</CardTitle>
+                <CardTitle className="text-sm">{t("results.prot.title")}</CardTitle>
                 <CardDescription>
-                  Установившаяся утечка L_k (оценка хвоста апертур) по шагам рампы; сработавшие окна
-                  детектора (a<sub>p</sub> &gt; k·σ(a<sub>p</sub>)) отмечены; подтверждение — подряд —
-                  разворот
+                  {t("results.prot.desc.pre")} (a<sub>p</sub> &gt; k·σ(a<sub>p</sub>)) {t("results.prot.desc.post")}
                 </CardDescription>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {run.protection.triggered && run.protection.triggerV_V !== null && (
                   <Badge variant="outline" className="border-amber-500/60 text-amber-700 dark:text-amber-400">
-                    разворот: {formatVolts(run.protection.triggerV_V, 3)}
+                    {t("results.prot.reversalAt", { v: formatVolts(run.protection.triggerV_V, 3) })}
                   </Badge>
                 )}
                 {run.protection.damaged && (
                   <Badge variant="outline" className="border-red-500/60 text-red-600 dark:text-red-400">
-                    вердикт: DUT повреждён
+                    {t("results.prot.verdict")}
                   </Badge>
                 )}
                 <Badge variant="outline" className="border-muted-foreground/40 text-muted-foreground">
-                  окон сработало: {protectionData.filter((p) => p.tripped).length} / {protectionData.length}
+                  {t("results.prot.windows", {
+                    n: protectionData.filter((p) => p.tripped).length,
+                    total: protectionData.length,
+                  })}
                 </Badge>
               </div>
             </div>
@@ -315,7 +314,7 @@ export default function ResultsPanel() {
                       allowDataOverflow
                       tick={{ fontSize: 11 }}
                       tickFormatter={(v) => formatVolts(Number(v), 2)}
-                      label={{ value: "V середина шага, В", position: "insideBottom", offset: -10, fontSize: 11 }}
+                      label={{ value: t("results.prot.xLabel"), position: "insideBottom", offset: -10, fontSize: 11 }}
                     />
                     <YAxis
                       scale={yScale}
@@ -324,10 +323,10 @@ export default function ResultsPanel() {
                       tick={{ fontSize: 11 }}
                       tickFormatter={(v) => formatAmps(Number(v), 2)}
                       width={76}
-                      label={{ value: "L_k, А", angle: -90, position: "insideLeft", fontSize: 11 }}
+                      label={{ value: "L_k, A", angle: -90, position: "insideLeft", fontSize: 11 }}
                     />
                     <Tooltip
-                      formatter={(v, name) => [name === "значимость a/σ" ? Number(v).toFixed(1) : formatAmps(Number(v)), String(name)]}
+                      formatter={(v, name) => [name === t("results.prot.significance") ? Number(v).toFixed(1) : formatAmps(Number(v)), String(name)]}
                       labelFormatter={(l) => `V = ${formatVolts(Number(l), 3)}`}
                     />
                     <Legend wrapperStyle={{ fontSize: 11 }} />
@@ -336,11 +335,11 @@ export default function ResultsPanel() {
                         x={run.protection.triggerV_V ?? undefined}
                         stroke="#d97706"
                         strokeDasharray="5 4"
-                        label={{ value: "разворот", fontSize: 10, fill: "#d97706", position: "insideTopRight" }}
+                        label={{ value: t("results.prot.reversal"), fontSize: 10, fill: "#d97706", position: "insideTopRight" }}
                       />
                     )}
                     <Line
-                      name="утечка L_k"
+                      name={t("results.prot.leak")}
                       dataKey="leak"
                       stroke={EMERALD}
                       strokeWidth={2}
@@ -348,7 +347,7 @@ export default function ResultsPanel() {
                       isAnimationActive={false}
                     />
                     <Scatter
-                      name="окно сработало"
+                      name={t("results.prot.tripped")}
                       dataKey="trippedV"
                       fill="#dc2626"
                       fillOpacity={0.85}
@@ -358,11 +357,7 @@ export default function ResultsPanel() {
                 </ResponsiveContainer>
               )}
             </InteractiveChart>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              Линейная утечка — кривизна a₂≈0, окна не срабатывают; предпробой — суперлинейный рост,
-              окна срабатывают (красные точки); подтверждение несколькими окнами подряд — однократный
-              разворот рампы (не блокировка). Окно детектора — причинное: только прошедшие шаги.
-            </p>
+            <p className="mt-1 text-[11px] text-muted-foreground">{t("results.prot.note")}</p>
           </CardContent>
         </Card>
       )}
@@ -370,31 +365,29 @@ export default function ResultsPanel() {
       {/* Таблица шагов */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Шаги прогона</CardTitle>
-          <CardDescription>
-            Щелчок по строке открывает деталь шага ниже (апертуры, флаги, подгонка, энергия)
-          </CardDescription>
+          <CardTitle className="text-sm">{t("results.steps.title")}</CardTitle>
+          <CardDescription>{t("results.steps.desc")}</CardDescription>
         </CardHeader>
         <CardContent>
           <ScrollBox className="max-h-96">
             <Table>
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
-                  <TableHead>шаг</TableHead>
-                  <TableHead>V до</TableHead>
-                  <TableHead>V после</TableHead>
-                  <TableHead>V серед</TableHead>
+                  <TableHead>{t("results.th.step")}</TableHead>
+                  <TableHead>{t("results.th.vBefore")}</TableHead>
+                  <TableHead>{t("results.th.vAfter")}</TableHead>
+                  <TableHead>{t("results.th.vMid")}</TableHead>
                   <TableHead>ΔV</TableHead>
                   <TableHead>ΔQ_obs</TableHead>
-                  <TableHead>ΔQ корр</TableHead>
+                  <TableHead>{t("results.th.qCorr")}</TableHead>
                   <TableHead>C_sec</TableHead>
                   <TableHead>u(C)</TableHead>
-                  <TableHead>B хвоста</TableHead>
-                  <TableHead>S хвоста</TableHead>
-                  <TableHead>хвост</TableHead>
+                  <TableHead>{t("results.th.tailB")}</TableHead>
+                  <TableHead>{t("results.th.tailS")}</TableHead>
+                  <TableHead>{t("results.th.tail")}</TableHead>
                   <TableHead>pre_settled</TableHead>
-                  <TableHead>флаги</TableHead>
-                  <TableHead>годен</TableHead>
+                  <TableHead>{t("results.th.flags")}</TableHead>
+                  <TableHead>{t("results.th.usable")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -416,10 +409,10 @@ export default function ResultsPanel() {
                     <TableCell className="font-mono text-xs">{formatAmps(st.tailB_A, 2)}</TableCell>
                     <TableCell className="font-mono text-xs">{formatSci(st.tailS_A_s, 2)}</TableCell>
                     <TableCell>
-                      <OkBadge ok={st.tailOk} okText="ok" failText="не сошёлся" />
+                      <OkBadge ok={st.tailOk} okText="ok" failText={t("results.badge.tailFail")} />
                     </TableCell>
                     <TableCell>
-                      <OkBadge ok={st.preSettled} okText="да" failText="нет" />
+                      <OkBadge ok={st.preSettled} />
                     </TableCell>
                     <TableCell>
                       <div className="flex max-w-56 flex-wrap gap-1">
@@ -430,7 +423,7 @@ export default function ResultsPanel() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <OkBadge ok={st.usableForPair} okText="да" failText="нет" />
+                      <OkBadge ok={st.usableForPair} />
                     </TableCell>
                   </TableRow>
                 ))}
@@ -445,17 +438,19 @@ export default function ResultsPanel() {
         <Card>
           <CardHeader>
             <CardTitle className="text-sm">
-              Деталь шага {step.step} ({directionLabel(step.direction)}) — {formatVolts(step.vBefore_V, 3)} →{" "}
-              {formatVolts(step.vAfter_V, 3)}
+              {t("results.stepDetail.title", {
+                n: step.step,
+                dir: directionLabel(step.direction, t),
+                from: formatVolts(step.vBefore_V, 3),
+                to: formatVolts(step.vAfter_V, 3),
+              })}
             </CardTitle>
-            <CardDescription>
-              Измерено/рассчитано из данных; «истина» — только для симуляции (разделение §13)
-            </CardDescription>
+            <CardDescription>{t("results.stepDetail.desc")}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
             {/* Апертурный график */}
             <div>
-              <div className="mb-2 text-xs font-semibold">Ток по апертурам: Ī_j − L_j</div>
+              <div className="mb-2 text-xs font-semibold">{t("results.apertures.chartTitle")}</div>
               <InteractiveChart
                 xBounds={[
                   apertureData.length ? apertureData[0].tMs : 0,
@@ -474,7 +469,7 @@ export default function ResultsPanel() {
                         domain={xDomain}
                         tick={{ fontSize: 11 }}
                         tickFormatter={(v) => msTick(Number(v))}
-                        label={{ value: "t (середина окна), мс", position: "insideBottom", offset: -10, fontSize: 11 }}
+                        label={{ value: t("results.apertures.xLabel"), position: "insideBottom", offset: -10, fontSize: 11 }}
                       />
                       <YAxis
                         scale={yScale}
@@ -483,17 +478,17 @@ export default function ResultsPanel() {
                         tick={{ fontSize: 11 }}
                         tickFormatter={(v) => formatAmps(Number(v), 2)}
                         width={76}
-                        label={{ value: "I, А", angle: -90, position: "insideLeft", fontSize: 11 }}
+                        label={{ value: "I, A", angle: -90, position: "insideLeft", fontSize: 11 }}
                       />
                       <Tooltip
                         formatter={(v, name) => [formatAmps(Number(v)), String(name)]}
-                        labelFormatter={(l) => `t = ${msTick(Number(l))} мс`}
+                        labelFormatter={(l) => `t = ${msTick(Number(l))} ms`}
                       />
                       <Legend wrapperStyle={{ fontSize: 11 }} />
                       <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />
                       <Bar name="Ī_j − L_j" dataKey="iCorr" fill={EMERALD} fillOpacity={0.8} isAnimationActive={false} />
                       <Line
-                        name="хвост: B + S(t−t̄)"
+                        name={t("results.apertures.tailName")}
                         dataKey="tailFit"
                         stroke={GRAY}
                         strokeWidth={1.5}
@@ -503,7 +498,7 @@ export default function ResultsPanel() {
                       />
                       {step.fit && (
                         <Line
-                          name={`модель ${step.fit.model}`}
+                          name={t("results.apertures.modelName", { m: step.fit.model })}
                           dataKey="model"
                           stroke={AMBER}
                           strokeWidth={1.5}
@@ -517,26 +512,25 @@ export default function ResultsPanel() {
                 )}
               </InteractiveChart>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                Линия хвоста продлена на весь домен для наглядности; окно подгонки — последние {tailWindows.length}{" "}
-                окон (tailPoints = {run.config.tailPoints}).
+                {t("results.apertures.note", { n: tailWindows.length, tp: run.config.tailPoints })}
               </p>
             </div>
 
             {/* Таблица апертур */}
             <div>
-              <div className="mb-2 text-xs font-semibold">Апертурные записи шага ({step.apertures.length})</div>
+              <div className="mb-2 text-xs font-semibold">{t("results.apertures.records", { n: step.apertures.length })}</div>
               <div className="max-h-72 overflow-y-auto rounded-md border">
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-card">
                     <TableRow>
                       <TableHead>j</TableHead>
-                      <TableHead>a, с</TableHead>
-                      <TableHead>b, с</TableHead>
-                      <TableHead>Ī, А</TableHead>
-                      <TableHead>L (фон), А</TableHead>
-                      <TableHead>Ī − L, А</TableHead>
-                      <TableHead>u_i, А</TableHead>
-                      <TableHead>статус</TableHead>
+                      <TableHead>a, s</TableHead>
+                      <TableHead>b, s</TableHead>
+                      <TableHead>Ī, A</TableHead>
+                      <TableHead>{t("results.th.lBg")}</TableHead>
+                      <TableHead>Ī − L, A</TableHead>
+                      <TableHead>u_i, A</TableHead>
+                      <TableHead>{t("results.th.status")}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -571,11 +565,11 @@ export default function ResultsPanel() {
             {/* Пропуски */}
             <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
               <div className="rounded-md border p-3">
-                <div className="text-muted-foreground">Суммарная длительность пропусков</div>
+                <div className="text-muted-foreground">{t("results.gaps.total")}</div>
                 <div className="font-mono">{formatSeconds(step.gapDuration_s)}</div>
               </div>
               <div className="rounded-md border p-3 sm:col-span-2">
-                <div className="text-muted-foreground">Интервалы пропусков [l, r], с</div>
+                <div className="text-muted-foreground">{t("results.gaps.intervals")}</div>
                 <div className="font-mono break-all">
                   {step.gaps_s.length === 0
                     ? "—"
@@ -587,14 +581,14 @@ export default function ResultsPanel() {
             {/* Протокол А (Кун) */}
             {step.kuhn && (
               <div>
-                <div className="mb-2 text-xs font-semibold">Протокол A — одиночное измерение на ступени</div>
+                <div className="mb-2 text-xs font-semibold">{t("results.kuhn.title")}</div>
                 <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">Ī, А</div>
+                    <div className="text-muted-foreground">Ī, A</div>
                     <div className="font-mono">{formatAmps(step.kuhn.iMeas_A)}</div>
                   </div>
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">r = ΔV/T, В/с</div>
+                    <div className="text-muted-foreground">r = ΔV/T, V/s</div>
                     <div className="font-mono">{formatSci(step.kuhn.rampRate_Vps, 3)}</div>
                   </div>
                   <div className="rounded-md border p-3">
@@ -602,7 +596,7 @@ export default function ResultsPanel() {
                     <div className="font-mono">{formatFarads(step.kuhn.cKuhn_F)}</div>
                   </div>
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">C с коррекцией утечки</div>
+                    <div className="text-muted-foreground">{t("results.kuhn.cLeak")}</div>
                     <div className="font-mono">{formatFarads(step.kuhn.cKuhnLeakCorrected_F)}</div>
                   </div>
                 </div>
@@ -611,17 +605,21 @@ export default function ResultsPanel() {
 
             {/* Флаги */}
             <div>
-              <div className="mb-2 text-xs font-semibold">Флаги шага</div>
+              <div className="mb-2 text-xs font-semibold">{t("results.flags.title")}</div>
               {step.flags.length === 0 ? (
-                <p className="text-xs text-muted-foreground">Флагов нет — шаг прошёл проверки.</p>
+                <p className="text-xs text-muted-foreground">{t("results.flags.none")}</p>
               ) : (
                 <div className="space-y-1.5">
-                  {step.flags.map((f) => (
-                    <div key={f} className="flex flex-col gap-1 rounded-md border px-3 py-2 sm:flex-row sm:items-center sm:gap-3">
-                      <FlagBadge flag={f} />
-                      <span className="text-xs text-muted-foreground">{FLAG_DESCRIPTIONS[f] ?? "описание отсутствует"}</span>
-                    </div>
-                  ))}
+                  {step.flags.map((fl) => {
+                    const desc = t(`flag.${fl}`);
+                    const shown = desc.startsWith("flag.") ? (FLAG_DESCRIPTIONS[fl] ?? fl) : desc;
+                    return (
+                      <div key={fl} className="flex flex-col gap-1 rounded-md border px-3 py-2 sm:flex-row sm:items-center sm:gap-3">
+                        <FlagBadge flag={fl} />
+                        <span className="text-xs text-muted-foreground">{shown}</span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -629,14 +627,14 @@ export default function ResultsPanel() {
             {/* Подгонка */}
             {step.fit && (
               <div>
-                <div className="mb-2 text-xs font-semibold">Экспоненциальная подгонка (модель {step.fit.model})</div>
+                <div className="mb-2 text-xs font-semibold">{t("results.fit.title", { m: step.fit.model })}</div>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>компонента</TableHead>
-                      <TableHead>τ, с</TableHead>
-                      <TableHead>A, А</TableHead>
-                      <TableHead>заряд A·τ, Кл</TableHead>
+                      <TableHead>{t("results.fit.th.component")}</TableHead>
+                      <TableHead>τ, s</TableHead>
+                      <TableHead>A, A</TableHead>
+                      <TableHead>{t("results.fit.th.q")}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -656,66 +654,61 @@ export default function ResultsPanel() {
                     <div className="font-mono">{step.fit.reducedChi2.toFixed(2)}</div>
                   </div>
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">обусловленность</div>
+                    <div className="text-muted-foreground">{t("results.fit.condition")}</div>
                     <div className="font-mono">{step.fit.condition.toExponential(2)}</div>
                   </div>
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">успех подгонки</div>
+                    <div className="text-muted-foreground">{t("results.fit.success")}</div>
                     <div>
-                      <OkBadge ok={step.fit.success} okText="да" failText="нет" />
+                      <OkBadge ok={step.fit.success} />
                     </div>
                   </div>
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">оставшийся хвост</div>
+                    <div className="text-muted-foreground">{t("results.fit.remaining")}</div>
                     <div className="font-mono">{formatCoulombs(step.fit.remainingTail_C)}</div>
                   </div>
                 </div>
-                <p className="mt-2 text-[11px] text-muted-foreground">
-                  Компонентный заряд A·τ не доказывает механизм ловушек (§9). Оставшийся экспоненциальный хвост
-                  записан, но к результату автоматически не прибавляется.
-                </p>
+                <p className="mt-2 text-[11px] text-muted-foreground">{t("results.fit.note")}</p>
               </div>
             )}
 
             {/* Истина (симуляция) */}
             {step.truth && (
               <div>
-                <div className="mb-2 text-xs font-semibold">
-                  Истина (модель симуляции) — разделение §13: измерено/рассчитано/восстановлено/истина
-                </div>
+                <div className="mb-2 text-xs font-semibold">{t("results.truth.title")}</div>
                 <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-4">
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">Q быстрая ветвь</div>
+                    <div className="text-muted-foreground">{t("results.truth.qFast")}</div>
                     <div className="font-mono">{formatCoulombs(step.truth.qFast_C)}</div>
                   </div>
                   {step.truth.qBranch_C.map((q, i) => (
                     <div key={i} className="rounded-md border p-3">
-                      <div className="text-muted-foreground">Q ветвь {i + 1} (за окно)</div>
+                      <div className="text-muted-foreground">{t("results.truth.qBranch", { n: i + 1 })}</div>
                       <div className="font-mono">{formatCoulombs(q)}</div>
                     </div>
                   ))}
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">Q утечка (за окно)</div>
+                    <div className="text-muted-foreground">{t("results.truth.qLeak")}</div>
                     <div className="font-mono">{formatCoulombs(step.truth.qLeak_C)}</div>
                   </div>
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">Q истина в окнах</div>
+                    <div className="text-muted-foreground">{t("results.truth.qReg")}</div>
                     <div className="font-mono">{formatCoulombs(step.truth.qRegistered_C)}</div>
                   </div>
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">Q истина в пропусках</div>
+                    <div className="text-muted-foreground">{t("results.truth.qGaps")}</div>
                     <div className="font-mono">{formatCoulombs(step.truth.qInGaps_C)}</div>
                   </div>
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">Q полный перехода</div>
+                    <div className="text-muted-foreground">{t("results.truth.qTotal")}</div>
                     <div className="font-mono">{formatCoulombs(step.truth.qTotal_C)}</div>
                   </div>
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">C_sec истина</div>
+                    <div className="text-muted-foreground">{t("results.truth.cSec")}</div>
                     <div className="font-mono">{formatFarads(step.truth.cSecTrue_F)}</div>
                   </div>
                   <div className="rounded-md border p-3">
-                    <div className="text-muted-foreground">отклонение измеренной</div>
+                    <div className="text-muted-foreground">{t("results.truth.dev")}</div>
                     <div className="font-mono">
                       {step.truth.cSecTrue_F !== 0
                         ? `${(((step.cSec_F - step.truth.cSecTrue_F) / step.truth.cSecTrue_F) * 100).toFixed(2)} %`
@@ -730,22 +723,22 @@ export default function ResultsPanel() {
 
             {/* Энергия */}
             <div>
-              <div className="mb-2 text-xs font-semibold">Энергия шага (§10)</div>
+              <div className="mb-2 text-xs font-semibold">{t("results.energy.title")}</div>
               <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
                 <div className="rounded-md border p-3">
                   <div className="text-muted-foreground">W_port = ∫V·I dt</div>
                   <div className="font-mono">{formatJoules(step.wPort_J)}</div>
                 </div>
                 <div className="rounded-md border p-3">
-                  <div className="text-muted-foreground">ΔU запасённой</div>
+                  <div className="text-muted-foreground">{t("results.energy.dU")}</div>
                   <div className="font-mono">{formatJoules(step.dU_J)}</div>
                 </div>
                 <div className="rounded-md border p-3">
-                  <div className="text-muted-foreground">диссипация модели</div>
+                  <div className="text-muted-foreground">{t("results.energy.dissip")}</div>
                   <div className="font-mono">{formatJoules(step.dissipated_J)}</div>
                 </div>
                 <div className="rounded-md border p-3">
-                  <div className="text-muted-foreground">невязка баланса (≈0)</div>
+                  <div className="text-muted-foreground">{t("results.energy.residual")}</div>
                   <div
                     className={`font-mono ${
                       Math.abs(step.energyResidual_J) < 1e-18
@@ -759,31 +752,28 @@ export default function ResultsPanel() {
               </div>
               <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
                 <div className="rounded-md border bg-muted/30 p-3">
-                  <div className="text-muted-foreground">W_port за прогон</div>
+                  <div className="text-muted-foreground">{t("results.energy.wPortRun")}</div>
                   <div className="font-mono">{formatJoules(run.wPortTotal_J)}</div>
                 </div>
                 <div className="rounded-md border bg-muted/30 p-3">
-                  <div className="text-muted-foreground">ΔU за прогон</div>
+                  <div className="text-muted-foreground">{t("results.energy.dURun")}</div>
                   <div className="font-mono">{formatJoules(run.dUTotal_J)}</div>
                 </div>
                 <div className="rounded-md border bg-muted/30 p-3">
-                  <div className="text-muted-foreground">диссипация за прогон</div>
+                  <div className="text-muted-foreground">{t("results.energy.dissipRun")}</div>
                   <div className="font-mono">{formatJoules(run.dissipatedTotal_J)}</div>
                 </div>
                 <div className="rounded-md border bg-muted/30 p-3">
-                  <div className="text-muted-foreground">∮V dQ (гистерезис)</div>
+                  <div className="text-muted-foreground">{t("results.energy.loop")}</div>
                   <div className="font-mono">{formatJoules(run.loopArea_J)}</div>
                 </div>
               </div>
-              <p className="mt-2 text-[11px] text-muted-foreground">
-                W_port=∫V·I dt; при утечке, trapping, гистерезисе работа порта ≠ автоматически изменению запасённой
-                энергии (§10). ∮V dQ за цикл — гистерезисные потери.
-              </p>
+              <p className="mt-2 text-[11px] text-muted-foreground">{t("results.energy.note")}</p>
             </div>
 
             {/* Неопределённость */}
             <div>
-              <div className="mb-2 text-xs font-semibold">Неопределённость шага (§12)</div>
+              <div className="mb-2 text-xs font-semibold">{t("results.u.title")}</div>
               <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-3">
                 <div className="rounded-md border p-3">
                   <div className="text-muted-foreground">u(ΔQ_obs)</div>
@@ -794,17 +784,14 @@ export default function ResultsPanel() {
                   <div className="font-mono">{formatFarads(step.uC_F)}</div>
                 </div>
                 <div className="rounded-md border p-3">
-                  <div className="text-muted-foreground">u(Qgap) только от fit</div>
+                  <div className="text-muted-foreground">{t("results.u.qgapFit")}</div>
                   <div className="font-mono">{formatCoulombs(step.fit?.uGapFitOnly_C ?? 0)}</div>
                 </div>
               </div>
               <div className="mt-2 rounded-md bg-muted/50 px-3 py-2 font-mono text-[11px] leading-relaxed">
                 u²(Q_obs) ≈ Σ [w_j²·u²(I_j−L_j) + (I_j−L_j)²·u²(w_j)]
               </div>
-              <p className="mt-2 text-[11px] text-muted-foreground">
-                Общие offset/gain и корреляции не уменьшаются как независимый шум; полный бюджет C=Q/ΔV учитывает
-                covariance(Q,ΔV). Q_obs и модельный Q_gap коррелированы.
-              </p>
+              <p className="mt-2 text-[11px] text-muted-foreground">{t("results.u.note")}</p>
             </div>
           </CardContent>
         </Card>
@@ -814,10 +801,8 @@ export default function ResultsPanel() {
       {step && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">Сходимость заряда по записи (§9)</CardTitle>
-            <CardDescription>
-              Q(T) = Σ (Ī_j−L_j)(b_j−a_j) по окнам с b_j ≤ T; пунктир — скорректированный заряд шага
-            </CardDescription>
+            <CardTitle className="text-sm">{t("results.conv.title")}</CardTitle>
+            <CardDescription>{t("results.conv.desc")}</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="h-60">
@@ -830,27 +815,27 @@ export default function ResultsPanel() {
                     domain={["dataMin", "dataMax"]}
                     tick={{ fontSize: 11 }}
                     tickFormatter={(v) => msTick(Number(v))}
-                    label={{ value: "T (конец окна), мс", position: "insideBottom", offset: -10, fontSize: 11 }}
+                    label={{ value: t("results.conv.xLabel"), position: "insideBottom", offset: -10, fontSize: 11 }}
                   />
                   <YAxis
                     tick={{ fontSize: 11 }}
                     tickFormatter={(v) => formatCoulombs(Number(v), 2)}
                     width={80}
-                    label={{ value: "Q, Кл", angle: -90, position: "insideLeft", fontSize: 11 }}
+                    label={{ value: "Q, C", angle: -90, position: "insideLeft", fontSize: 11 }}
                   />
                   <Tooltip
                     formatter={(v) => [formatCoulombs(Number(v)), "Q(T)"]}
-                    labelFormatter={(l) => `T = ${msTick(Number(l))} мс`}
+                    labelFormatter={(l) => `T = ${msTick(Number(l))} ms`}
                   />
                   <Legend wrapperStyle={{ fontSize: 11 }} />
                   <ReferenceLine
                     y={step.qCorrected_C}
                     stroke={AMBER}
                     strokeDasharray="6 4"
-                    label={{ value: "ΔQ корр", fontSize: 10, fill: AMBER, position: "insideTopRight" }}
+                    label={{ value: t("results.th.qCorr"), fontSize: 10, fill: AMBER, position: "insideTopRight" }}
                   />
                   <Line
-                    name="накопленный заряд Q(T)"
+                    name={t("results.conv.series")}
                     dataKey="q"
                     stroke={EMERALD}
                     strokeWidth={2}
@@ -862,10 +847,7 @@ export default function ResultsPanel() {
             </div>
             <Alert className="mt-3">
               <MousePointerClick />
-              <AlertDescription>
-                Решающая проверка — сходимость заряда при увеличении записи. Если сходимости нет, сообщают
-                C_sec(V; T_obs, подготовка), а не безусловную равновесную C_qs.
-              </AlertDescription>
+              <AlertDescription>{t("results.conv.alert")}</AlertDescription>
             </Alert>
           </CardContent>
         </Card>

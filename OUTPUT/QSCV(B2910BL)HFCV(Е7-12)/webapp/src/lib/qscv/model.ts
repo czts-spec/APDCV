@@ -450,13 +450,13 @@ export function windowCharge(
   dut: DutModel,
 ): WindowChargeResult {
   if (knots.length < 2) {
-    throw new Error("windowCharge: профиль напряжения должен содержать минимум 2 узла");
+    throw new Error("windowCharge: voltage profile must contain at least 2 knots");
   }
   const tFirst = knots[0].t;
   const tLast = knots[knots.length - 1].t;
   if (!(a >= tFirst) || !(b <= tLast) || !(b > a)) {
     throw new Error(
-      `windowCharge: окно [${a}, ${b}] вне профиля [${tFirst}, ${tLast}] или пусто`,
+      `windowCharge: window [${a}, ${b}] is outside profile [${tFirst}, ${tLast}] or empty`,
     );
   }
 

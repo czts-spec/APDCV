@@ -20,10 +20,12 @@ import {
   YAxis,
 } from "recharts";
 import { useQscvStore } from "@/lib/store";
+import { useI18n } from "@/lib/i18n";
 import { formatFarads, formatVolts } from "@/lib/qscv/format";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import InteractiveChart from "./InteractiveChart";
+import { protocolLabel } from "./shared";
 
 const EMERALD = "#10b981";
 const ORANGE = "#f97316";
@@ -31,6 +33,7 @@ const GRAY = "#71717a";
 
 export default function CvChart() {
   const runs = useQscvStore((s) => s.runs);
+  const { t } = useI18n();
   const [showUnusable, setShowUnusable] = useState(true);
 
   const cvData = useMemo(() => {
@@ -58,7 +61,7 @@ export default function CvChart() {
   if (!run || cvData.length === 0) {
     return (
       <div className="flex h-full min-h-40 items-center justify-center rounded-md border border-dashed text-sm text-muted-foreground">
-        Нет данных: запустите измерение (▶) или загрузите сохранённый прогон
+        {t("chart.empty")}
       </div>
     );
   }
@@ -67,18 +70,17 @@ export default function CvChart() {
     <div className="flex h-full flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-muted-foreground">
-          C_sec = ΔQ/ΔV на середине интервала · {run.steps.length} шагов ·{" "}
-          {run.protocol === "aperture_charge" ? "протокол B" : "протокол A"}
+          {t("chart.cv.mid")} · {t("chart.cv.stepsCount", { n: run.steps.length })} · {protocolLabel(run.protocol, t)}
         </div>
         <div className="flex items-center gap-2">
           <Label htmlFor="cv-show-unusable" className="text-xs text-muted-foreground">
-            непригодные шаги
+            {t("chart.showUnusable")}
           </Label>
           <Switch
             id="cv-show-unusable"
             checked={showUnusable}
             onCheckedChange={setShowUnusable}
-            aria-label="Показать непригодные шаги"
+            aria-label={t("chart.showUnusableAria")}
           />
         </div>
       </div>
@@ -91,7 +93,7 @@ export default function CvChart() {
           height="h-full"
           fill
           allowYLog
-          zoomHint="перекрестие — наведение"
+          zoomHint={t("chart.hint.crosshair")}
         >
           {({ xDomain, yScale }) => (
             <ResponsiveContainer width="100%" height="100%">
@@ -104,7 +106,7 @@ export default function CvChart() {
                   allowDataOverflow
                   tick={{ fontSize: 11 }}
                   tickFormatter={(v) => formatVolts(Number(v), 2)}
-                  label={{ value: "V середина интервала, В", position: "insideBottom", offset: -10, fontSize: 11 }}
+                  label={{ value: t("chart.cv.xLabel"), position: "insideBottom", offset: -10, fontSize: 11 }}
                 />
                 <YAxis
                   scale={yScale}
@@ -113,7 +115,7 @@ export default function CvChart() {
                   tick={{ fontSize: 11 }}
                   tickFormatter={(v) => formatFarads(Number(v), 2)}
                   width={76}
-                  label={{ value: "C_sec, Ф", angle: -90, position: "insideLeft", fontSize: 11 }}
+                  label={{ value: t("chart.cv.yLabel"), angle: -90, position: "insideLeft", fontSize: 11 }}
                 />
                 <Tooltip
                   formatter={(v, name) => [formatFarads(Number(v)), String(name)]}
@@ -125,7 +127,7 @@ export default function CvChart() {
                     x={run.protection.triggerV_V}
                     stroke="#d97706"
                     strokeDasharray="5 4"
-                    label={{ value: "разворот защиты", fontSize: 10, fill: "#d97706", position: "insideTopRight" }}
+                    label={{ value: t("chart.cv.protectionReversal"), fontSize: 10, fill: "#d97706", position: "insideTopRight" }}
                   />
                 )}
                 {run.reversal && (
@@ -133,11 +135,11 @@ export default function CvChart() {
                     x={run.reversal.v_V}
                     stroke="#d97706"
                     strokeDasharray="2 4"
-                    label={{ value: "начало ветви (защита)", fontSize: 10, fill: "#d97706", position: "insideTopLeft" }}
+                    label={{ value: t("chart.cv.branchStart"), fontSize: 10, fill: "#d97706", position: "insideTopLeft" }}
                   />
                 )}
                 <Line
-                  name="прямой ход"
+                  name={t("chart.legend.forward")}
                   dataKey="fwd"
                   stroke={EMERALD}
                   strokeWidth={2}
@@ -148,7 +150,7 @@ export default function CvChart() {
                   <ErrorBar dataKey="fwdU" direction="y" width={3} strokeWidth={1} stroke={EMERALD} />
                 </Line>
                 <Line
-                  name="обратный ход"
+                  name={t("chart.legend.reverse")}
                   dataKey="rev"
                   stroke={ORANGE}
                   strokeWidth={2}
@@ -159,7 +161,7 @@ export default function CvChart() {
                   <ErrorBar dataKey="revU" direction="y" width={3} strokeWidth={1} stroke={ORANGE} />
                 </Line>
                 <Line
-                  name="истина (модель)"
+                  name={t("chart.legend.true")}
                   dataKey="cTrue"
                   stroke={GRAY}
                   strokeWidth={1.5}
@@ -168,10 +170,10 @@ export default function CvChart() {
                   connectNulls={false}
                   isAnimationActive={false}
                 />
-                <Scatter name="прямой (не годен)" dataKey="fwdBad" fill={GRAY} fillOpacity={0.55} isAnimationActive={false} />
-                <Scatter name="обратный (не годен)" dataKey="revBad" fill={GRAY} fillOpacity={0.55} isAnimationActive={false} />
-                <Scatter name="прямой (защитный шаг)" dataKey="fwdGuard" fill="#94a3b8" fillOpacity={0.4} isAnimationActive={false} />
-                <Scatter name="обратный (защитный шаг)" dataKey="revGuard" fill="#94a3b8" fillOpacity={0.4} isAnimationActive={false} />
+                <Scatter name={t("chart.legend.fwdBad")} dataKey="fwdBad" fill={GRAY} fillOpacity={0.55} isAnimationActive={false} />
+                <Scatter name={t("chart.legend.revBad")} dataKey="revBad" fill={GRAY} fillOpacity={0.55} isAnimationActive={false} />
+                <Scatter name={t("chart.legend.fwdGuard")} dataKey="fwdGuard" fill="#94a3b8" fillOpacity={0.4} isAnimationActive={false} />
+                <Scatter name={t("chart.legend.revGuard")} dataKey="revGuard" fill="#94a3b8" fillOpacity={0.4} isAnimationActive={false} />
               </ComposedChart>
             </ResponsiveContainer>
           )}

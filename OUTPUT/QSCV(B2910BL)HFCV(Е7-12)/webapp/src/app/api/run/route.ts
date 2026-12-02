@@ -13,7 +13,7 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body (not JSON)" }, { status: 400 });
   }
   // Структурная проверка схемы (v1.8.0): прежде тело приводилось `as T` —
   // malformed-поля доходили до движка и падали непонятной ошибкой. Доменные
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
   const parsed = runRouteSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: `Паспорт программы: ${zodErrorText(parsed.error)}` },
+      { error: `Measurement passport: ${zodErrorText(parsed.error)}` },
       { status: 400 },
     );
   }
@@ -61,7 +61,7 @@ export async function POST(req: NextRequest) {
       }
     } catch (e) {
       // Сохранение не должно ломать выполнение — вернуть результат с предупреждением.
-      return NextResponse.json({ runs, warning: `Прогон не сохранён в базу: ${(e as Error).message}` });
+      return NextResponse.json({ runs, warning: `Run not saved to the database: ${(e as Error).message}` });
     }
   }
   return NextResponse.json(runs);

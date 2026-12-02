@@ -91,37 +91,37 @@ export function validateE712(e712: E712Config): void {
   const bad = (msg: string): never => {
     throw new Error(msg);
   };
-  if (!e712 || typeof e712 !== "object") bad("Некорректный паспорт Е7-12");
+  if (!e712 || typeof e712 !== "object") bad("Invalid E7-12 passport");
   if (
     !Number.isInteger(e712.gpibAddr) || e712.gpibAddr < 1 || e712.gpibAddr > 30
   ) {
-    bad("КОП-адрес Е7-12 должен быть целым 1..30");
+    bad("E7-12 GPIB address must be an integer 1..30");
   }
   // Собственный VISA-ресурс Е7-12 — опционален (пусто = автопоиск UsbGpib V2).
   // Отсутствующее поле (старые снимки/запросы) трактуется как автопоиск.
   const visaResource: unknown = (e712 as { visaResource?: unknown }).visaResource ?? "";
   if (typeof visaResource !== "string" || /\s/.test(visaResource)) {
     bad(
-      "VISA-ресурс Е7-12 — строка без пробелов (пусто = автопоиск адаптера UsbGpib V2); " +
-        "это собственный ресурс Е7-12, а не ресурс SMU B2910BL",
+      "E7-12 VISA resource must be a string without whitespace (empty = auto-discovery of the UsbGpib V2 adapter); " +
+        "this is the E7-12's own resource, not the B2910BL SMU resource",
     );
   }
-  if (e712.level !== "x0.1" && e712.level !== "x1") bad("Уровень Е7-12: x0.1 или x1");
+  if (e712.level !== "x0.1" && e712.level !== "x1") bad("E7-12 level must be x0.1 or x1");
   const ranges: E712Range[] = ["AUTO", 1, 2, 3, 4, 5];
-  if (!ranges.includes(e712.range)) bad("Предел Е7-12: AUTO или 1..5");
+  if (!ranges.includes(e712.range)) bad("E7-12 range must be AUTO or 1..5");
   if (
     !Number.isInteger(e712.averages) || e712.averages < 1 || e712.averages > 100
   ) {
-    bad("Усреднение Е7-12: целое 1..100");
+    bad("E7-12 averages must be an integer 1..100");
   }
   if (!(e712.cycleTime_s >= 0.05) || !(e712.cycleTime_s <= 5)) {
-    bad("Время цикла Е7-12 должно быть 0.05…5 с (паспорт 0.15…0.5 с)");
+    bad("E7-12 cycle time must be 0.05…5 s (spec: 0.15…0.5 s)");
   }
-  if (!(e712.timeBoundS_s >= 0)) bad("Граница синхронизации timeBoundS_s ≥ 0");
-  if (!(e712.vacRms_V > 0)) bad("Vac на DUT должен быть > 0");
-  if (!(e712.rBias_ohm >= 0)) bad("rBias_ohm ≥ 0 (0 = без реконструкции V_DUT)");
+  if (!(e712.timeBoundS_s >= 0)) bad("Sync bound timeBoundS_s must be ≥ 0");
+  if (!(e712.vacRms_V > 0)) bad("Vac on the DUT must be > 0");
+  if (!(e712.rBias_ohm >= 0)) bad("rBias_ohm must be ≥ 0 (0 = no V_DUT reconstruction)");
   if (!(e712.uC_rel >= 0) || !(e712.uGAbs_S >= 0)) {
-    bad("Неопределённости Е7-12 не могут быть отрицательными");
+    bad("E7-12 uncertainties must not be negative");
   }
 }
 

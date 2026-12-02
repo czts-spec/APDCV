@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Maximize2, ZoomIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface Surface3DProps {
@@ -21,7 +22,7 @@ export interface Surface3DProps {
   z: number[][];
   /** индекс строки-среза (по Y), рисуется красной линией на поверхности */
   sliceJ?: number | null;
-  /** подпись среза для легенды */
+  /** подпись среза для легенды (оси — подписи передаются родителем, уже переведённые) */
   sliceLabel?: string;
   xLabel: string;
   yLabel: string;
@@ -73,7 +74,7 @@ export default function Surface3D({
   ys,
   z,
   sliceJ = null,
-  sliceLabel = "срез",
+  sliceLabel,
   xLabel,
   yLabel,
   zLabel,
@@ -83,6 +84,7 @@ export default function Surface3D({
   className,
   dark = false,
 }: Surface3DProps) {
+  const { t } = useI18n();
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
@@ -105,6 +107,7 @@ export default function Surface3D({
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas || size.w < 40 || size.h < 40 || xs.length < 2 || ys.length < 2) return;
+    const sliceText = sliceLabel ?? t("chart.surface.slice");
     const dpr = Math.min(2, globalThis.devicePixelRatio || 1);
     canvas.width = Math.round(size.w * dpr);
     canvas.height = Math.round(size.h * dpr);
@@ -398,13 +401,13 @@ export default function Surface3D({
     ctx.fillRect(10, legY - 5, 22, 3);
     ctx.fillStyle = C.text;
     ctx.textAlign = "left";
-    ctx.fillText(sliceLabel, 38, legY + 2);
+    ctx.fillText(sliceText, 38, legY + 2);
     const [vr, vg, vb] = viridis(0.7);
     ctx.fillStyle = `rgb(${Math.round(255 * vr)},${Math.round(255 * vg)},${Math.round(255 * vb)})`;
     ctx.fillRect(10, legY + 12, 22, 6);
     ctx.fillStyle = C.textDim;
-    ctx.fillText("цвет — высота (viridis)", 38, legY + 19);
-  }, [xs, ys, z, sliceJ, sliceLabel, xLabel, yLabel, zLabel, xTick, yTick, zTick, view, size, dark]);
+    ctx.fillText(t("chart.surface.colorLegend"), 38, legY + 19);
+  }, [xs, ys, z, sliceJ, sliceLabel, xLabel, yLabel, zLabel, xTick, yTick, zTick, view, size, dark, t]);
 
   useEffect(() => {
     draw();
@@ -441,15 +444,18 @@ export default function Surface3D({
       <div className="flex shrink-0 items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <ZoomIn className="h-3.5 w-3.5" />
-          <span>перетаскивание — вращение{dragging ? " (тянем)" : ""} · колесо — зум · двойной щелчок — сброс</span>
+          <span>
+            {dragging ? t("chart.surface.hintRotActive") : t("chart.surface.hintRot")} · {t("chart.hint.wheel")} ·{" "}
+            {t("chart.hint.reset")}
+          </span>
         </div>
         <Button
           variant="outline"
           size="sm"
           className="h-7 px-2 text-[11px]"
           onClick={() => setView({ azim: -60, elev: 22.5, zoom: 1 })}
-          aria-label="Сбросить камеру"
-          title="Сброс камеры (azim −60°, elev 22.5°)"
+          aria-label={t("chart.surface.resetAria")}
+          title={t("chart.surface.resetTitle")}
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </Button>
@@ -467,7 +473,12 @@ export default function Surface3D({
         onWheel={onWheel}
         onDoubleClick={() => setView({ azim: -60, elev: 22.5, zoom: 1 })}
         role="img"
-        aria-label={`3D-поверхность: ${zLabel} от ${xLabel} и ${yLabel}; красная линия — ${sliceLabel}`}
+        aria-label={t("chart.surface.aria", {
+          z: zLabel,
+          x: xLabel,
+          y: yLabel,
+          slice: sliceLabel ?? t("chart.surface.slice"),
+        })}
       >
         <canvas ref={canvasRef} className="h-full w-full" style={{ display: "block" }} />
       </div>

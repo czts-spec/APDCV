@@ -29,6 +29,7 @@ import {
   YAxis,
 } from "recharts";
 import { useQscvStore } from "@/lib/store";
+import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/qscv/api-client";
 import { useMeasurementRun } from "@/lib/qscv/run-actions";
 import { formatAmps, formatCoulombs, formatSeconds, formatVolts } from "@/lib/qscv/format";
@@ -55,6 +56,7 @@ export default function MeasurementPanel() {
   const setRuns = useQscvStore((s) => s.setRuns);
   const busy = useQscvStore((s) => s.busy);
   const setBusy = useQscvStore((s) => s.setBusy);
+  const { t } = useI18n();
 
   // Запуск — ЕДИНЫЙ контроллер (панель прибора и эта панель): кнопка «▶»
   // вверху и кнопка здесь запускают одну и ту же последовательность;
@@ -130,62 +132,61 @@ export default function MeasurementPanel() {
     const newStep = config.vStep_V / 2;
     const newCount = Math.max(1, Math.round(config.trigCount * 2));
     setConfig({ ...config, vStep_V: newStep, trigCount: newCount });
-    toast.info("Шаг уменьшен вдвое, регистрация удлинена — перезапустите измерение");
+    toast.info(t("meas.toast.halved"));
   };
 
   return (
     <div className="space-y-4">
-      <PanelHeader
-        title="Измерение"
-        subtitle="Методика §7: пошаговый регламент SMU, контроль условий и стоп-условия; ВЧ опция (Е7-12) — совмещённый опыт QS+HF на этой же вкладке (METHOD.pdf)"
-      />
+      <PanelHeader title={t("meas.title")} subtitle={t("meas.subtitle")} />
 
       {/* Сводка параметров */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Сводка параметров программы</CardTitle>
+          <CardTitle className="text-sm">{t("meas.summary.title")}</CardTitle>
           <CardDescription>
-            {config.protocol === "aperture_charge"
-              ? "Протокол B — зарядовый: C_sec = ΔQ/ΔV_DUT (апертурная регистрация)"
-              : "Протокол A — линейная развёртка (Кун): C = |I/(ΔV/T)|"}
+            {config.protocol === "aperture_charge" ? t("meas.summary.protoB") : t("meas.summary.protoA")}
           </CardDescription>
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
             <div className="rounded-md border p-3">
-              <div className="text-[11px] text-muted-foreground">Диапазон V</div>
+              <div className="text-[11px] text-muted-foreground">{t("meas.summary.vrange")}</div>
               <div className="font-mono text-xs">
                 {formatVolts(config.vStart_V)} … {formatVolts(config.vEnd_V)}
               </div>
             </div>
             <div className="rounded-md border p-3">
-              <div className="text-[11px] text-muted-foreground">Шаг ΔV</div>
+              <div className="text-[11px] text-muted-foreground">{t("meas.summary.vstep")}</div>
               <div className="font-mono text-xs">{formatVolts(config.vStep_V)}</div>
             </div>
             <div className="rounded-md border p-3">
-              <div className="text-[11px] text-muted-foreground">Переходов за развёртку</div>
+              <div className="text-[11px] text-muted-foreground">{t("meas.summary.transitions")}</div>
               <div className="font-mono text-xs">{transitionsPerSweep}</div>
             </div>
             <div className="rounded-md border p-3">
-              <div className="text-[11px] text-muted-foreground">Апертур на шаг</div>
+              <div className="text-[11px] text-muted-foreground">{t("meas.summary.apertures")}</div>
               <div className="font-mono text-xs">{config.trigCount}</div>
             </div>
             <div className="rounded-md border p-3">
-              <div className="text-[11px] text-muted-foreground">Интервал таймера</div>
+              <div className="text-[11px] text-muted-foreground">{t("meas.summary.timerInterval")}</div>
               <div className="font-mono text-xs">{formatSeconds(config.trigInterval_s)}</div>
             </div>
             <div className="rounded-md border p-3">
-              <div className="text-[11px] text-muted-foreground">Апертура</div>
+              <div className="text-[11px] text-muted-foreground">{t("meas.summary.aperture")}</div>
               <div className="font-mono text-xs">{formatSeconds(aperture.seconds)}</div>
             </div>
             <div className="rounded-md border p-3">
-              <div className="text-[11px] text-muted-foreground">Compliance</div>
+              <div className="text-[11px] text-muted-foreground">{t("meas.summary.compliance")}</div>
               <div className="font-mono text-xs">{formatAmps(config.iCompliance_A)}</div>
             </div>
           </div>
           <p className="mt-3 text-[11px] text-muted-foreground">
-            Направления: {config.directions.map(directionLabel).join(", ") || "не выбраны"} · циклов: {config.cycles} ·
-            подготовка: {formatVolts(config.preBias_V)} в течение {formatSeconds(config.preBiasDuration_s)} (§7.1)
+            {t("meas.summary.dirsLine", {
+              dirs: config.directions.map((d) => directionLabel(d, t)).join(", ") || t("meas.summary.dirsNone"),
+              n: config.cycles,
+              v: formatVolts(config.preBias_V),
+              dur: formatSeconds(config.preBiasDuration_s),
+            })}
           </p>
         </CardContent>
       </Card>
@@ -198,40 +199,34 @@ export default function MeasurementPanel() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-sm">
             {hfEnabled && <Radio className="h-4 w-4 text-violet-600 dark:text-violet-400" />}
-            {hfEnabled ? "Выполнение совмещённого опыта QS + HF" : "Выполнение измерения"}
+            {hfEnabled ? t("meas.run.titleHf") : t("meas.run.title")}
           </CardTitle>
           <CardDescription>
-            {hfEnabled
-              ? "Один опыт на одном DUT: SMU B2910BL — ступенчатое смещение и QS-ток апертурами (протокол B); Е7-12 — комплексная проводимость на 1 МГц (CG) на плато каждого шага"
-              : "Симуляция выполняется на выбранной модели DUT (паспорт программы); воспроизведение показывает зарегистрированные апертуры по шагам"}
+            {hfEnabled ? t("meas.run.descHf") : t("meas.run.desc")}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
             <Button size="lg" onClick={onRun} disabled={busyAny} className="min-w-56">
               <Zap className="h-4 w-4" />
-              {running ? "Выполняется… (см. панель прибора)" : hfEnabled ? "Выполнить QS + HF (совмещённый опыт)" : "Запустить измерение"}
+              {running ? t("meas.run.running") : hfEnabled ? t("meas.run.startHf") : t("meas.run.start")}
             </Button>
             <Button variant="outline" onClick={onHalveStep} disabled={busyAny || runs.length === 0}>
-              Повторить с меньшим шагом (§7.3 п.4)
+              {t("meas.run.halve")}
             </Button>
           </div>
 
           {running && (
             <div className="space-y-2">
               <div className="h-2 animate-pulse rounded bg-amber-500/40" />
-              <p className="text-xs text-muted-foreground">
-                Последовательность выполняется; «■ Стоп» — на панели прибора (постоянно видна)…
-              </p>
+              <p className="text-xs text-muted-foreground">{t("meas.run.runningNote")}</p>
             </div>
           )}
 
           {allSteps.length === 0 && !running && (
             <div className="flex flex-col items-center gap-2 rounded-md border border-dashed py-10 text-center">
               <Gauge className="h-8 w-8 text-muted-foreground/50" />
-              <p className="text-sm text-muted-foreground">
-                Измерение ещё не выполнялось. Настройте паспорт программы и нажмите «Запустить измерение».
-              </p>
+              <p className="text-sm text-muted-foreground">{t("meas.empty")}</p>
             </div>
           )}
 
@@ -242,7 +237,7 @@ export default function MeasurementPanel() {
                 <Button
                   variant="outline"
                   size="icon"
-                  aria-label={playing ? "Пауза" : "Воспроизвести"}
+                  aria-label={playing ? t("meas.play.pauseAria") : t("meas.play.playAria")}
                   onClick={() => {
                     if (finished) {
                       setPlayIdx(0);
@@ -262,7 +257,7 @@ export default function MeasurementPanel() {
                       size="sm"
                       variant={speed === s ? "default" : "outline"}
                       onClick={() => setSpeed(s)}
-                      aria-label={`Скорость ×${s}`}
+                      aria-label={t("meas.play.speedAria", { n: s })}
                     >
                       ×{s}
                     </Button>
@@ -271,12 +266,10 @@ export default function MeasurementPanel() {
                 <div className="ml-auto text-xs text-muted-foreground">
                   {finished ? (
                     <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                      Готово: {allSteps.length} шагов
+                      {t("meas.play.done", { n: allSteps.length })}
                     </span>
                   ) : (
-                    <>
-                      Шаг {playIdx + 1} из {allSteps.length}
-                    </>
+                    <>{t("meas.play.stepOf", { cur: playIdx + 1, n: allSteps.length })}</>
                   )}
                 </div>
               </div>
@@ -289,32 +282,32 @@ export default function MeasurementPanel() {
                   setPlaying(false);
                   setPlayIdx(v[0] ?? 0);
                 }}
-                aria-label="Положение воспроизведения"
+                aria-label={t("meas.play.positionAria")}
                 disabled={allSteps.length <= 1}
               />
               <Progress value={allSteps.length > 1 ? (playIdx / (allSteps.length - 1)) * 100 : 100} className="h-1.5" />
 
               {current && (
                 <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                  {/* Живые показания шага */}
+                  {/* Live-показания шага */}
                   <div className="space-y-3 rounded-md border p-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="secondary">{current.run.label}</Badge>
-                      <Badge variant="outline">{directionLabel(current.step.direction)}</Badge>
-                      <Badge variant="outline">шаг {current.step.step}</Badge>
+                      <Badge variant="outline">{directionLabel(current.step.direction, t)}</Badge>
+                      <Badge variant="outline">{t("meas.play.stepBadge", { n: current.step.step })}</Badge>
                       {current.step.preSettled ? (
                         <Badge variant="outline" className="border-emerald-500/60 text-emerald-700 dark:text-emerald-400">
                           pre_settled
                         </Badge>
                       ) : (
                         <Badge variant="outline" className="border-amber-500/60 text-amber-700 dark:text-amber-400">
-                          подготовка не подтверждена
+                          {t("meas.play.notSettled")}
                         </Badge>
                       )}
                     </div>
                     <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
                       <div>
-                        <div className="text-muted-foreground">V до → после</div>
+                        <div className="text-muted-foreground">{t("meas.play.vBeforeAfter")}</div>
                         <div className="font-mono">
                           {formatVolts(current.step.vBefore_V, 3)} → {formatVolts(current.step.vAfter_V, 3)}
                         </div>
@@ -324,23 +317,22 @@ export default function MeasurementPanel() {
                         <div className="font-mono">{formatVolts(current.step.dv_V, 3)}</div>
                       </div>
                       <div>
-                        <div className="text-muted-foreground">ΔQ_obs шага</div>
+                        <div className="text-muted-foreground">{t("meas.play.dqStep")}</div>
                         <div className="font-mono">{formatCoulombs(current.step.qObs_C)}</div>
                       </div>
                       <div>
-                        <div className="text-muted-foreground">Σ ΔQ по прогону</div>
+                        <div className="text-muted-foreground">{t("meas.play.qSum")}</div>
                         <div className="font-mono">{formatCoulombs(cumulativeQ)}</div>
                       </div>
                     </div>
                     <p className="text-[11px] text-muted-foreground">
-                      ΔQ_obs = Σ (Ī_j − L_j)(b_j − a_j) по {current.step.apertures.length} окнам; накопление по
-                      воспроизведённым шагам прогона.
+                      {t("meas.play.dqNote", { n: current.step.apertures.length })}
                     </p>
                   </div>
 
                   {/* Мини-график токов апертур */}
                   <div className="rounded-md border p-3">
-                    <div className="mb-1 text-xs font-semibold">Токи апертур Ī_j текущего шага</div>
+                    <div className="mb-1 text-xs font-semibold">{t("meas.play.apertureCurrents")}</div>
                     <div className="h-44">
                       <ResponsiveContainer width="100%" height="100%">
                         <BarChart data={barData} margin={{ top: 4, right: 8, bottom: 4, left: 8 }}>
@@ -357,7 +349,7 @@ export default function MeasurementPanel() {
                           />
                           <Tooltip
                             formatter={(v) => [formatAmps(Number(v)), "Ī_j"]}
-                            labelFormatter={(l) => `апертура ${l}`}
+                            labelFormatter={(l) => t("meas.play.apertureTooltip", { n: Number(l) })}
                           />
                           <Bar dataKey="i" fill="#10b981" radius={[2, 2, 0, 0]} isAnimationActive={false} />
                         </BarChart>
@@ -375,14 +367,12 @@ export default function MeasurementPanel() {
                       <ShieldAlert />
                       <AlertTitle>
                         {r.stopReason === "PROTECTION_DUT_DAMAGED"
-                          ? `Вердикт защиты: DUT повреждён (${stopReasonText(r.stopReason)})`
-                          : `Защита: разворот рампы на ${r.protection?.triggerV_V?.toPrecision(4) ?? "—"} В — измерение продолжено обратной ветвью`}
+                          ? t("meas.done.verdictDamaged", { reason: stopReasonText(r.stopReason, t) })
+                          : t("meas.done.reversal", { v: r.protection?.triggerV_V?.toPrecision(4) ?? "—" })}
                       </AlertTitle>
                       <AlertDescription>
-                        {r.stopReason === "PROTECTION_DUT_DAMAGED"
-                          ? "Производная утечки не успокоилась и на обратном ходу за границей области пробоя: DUT повреждён; выполнен ускоренный возврат уровнями без измерений (управляемое завершение, не блокировка)."
-                          : "Детектор подтвердил нелинейный рост утечки (производная, данные B2910BL): смещение возвращено, опыт не сорван — прямая ветвь до точки разворота + обратная от неё. Разворот однократный."}
-                        . Шагов выполнено: {r.steps.length}.
+                        {r.stopReason === "PROTECTION_DUT_DAMAGED" ? t("meas.done.damagedDesc") : t("meas.done.reversalDesc")}
+                        . {t("meas.done.stepsDone", { n: r.steps.length })}.
                       </AlertDescription>
                     </Alert>
                   ))}
@@ -391,11 +381,11 @@ export default function MeasurementPanel() {
                       <Alert key={r.id} variant="destructive">
                         <AlertOctagon />
                         <AlertTitle>
-                          Прогон «{r.label}» остановлен: {stopReasonText(r.stopReason)}
+                          {t("meas.done.stopped", { label: r.label, reason: stopReasonText(r.stopReason, t) })}
                         </AlertTitle>
                         <AlertDescription>
-                          Код: <span className="font-mono">{r.stopReason}</span> · шагов выполнено: {r.steps.length}.
-                          Обстоятельства остановки фиксируют в журнале (§13) до перезапуска.
+                          {t("meas.done.code")} <span className="font-mono">{r.stopReason}</span> ·{" "}
+                          {t("meas.done.stepsDone", { n: r.steps.length })}. {t("meas.done.journalNote")}
                         </AlertDescription>
                       </Alert>
                     ))
@@ -403,14 +393,14 @@ export default function MeasurementPanel() {
                     <Alert>
                       <Gauge />
                       <AlertDescription>
-                        Последовательность завершена штатно: {runs.length} прогон(ов), всего {allSteps.length} шагов.
-                        Стоп-условия не сработали.
+                        {t("meas.done.normal", { runs: runs.length, steps: allSteps.length })}{" "}
+                        {t("meas.done.noStops")}
                       </AlertDescription>
                     </Alert>
                   ) : null}
                   <Button onClick={() => scrollToSection("results")}>
                     <SquareArrowOutUpRight className="h-4 w-4" />
-                    Открыть результаты
+                    {t("meas.done.openResults")}
                   </Button>
                 </div>
               )}
@@ -425,27 +415,19 @@ export default function MeasurementPanel() {
       {/* Безопасность §7 */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Стоп-условия и завершение (§7)</CardTitle>
-          <CardDescription>Наблюдение за последовательностью выполняется во время всего измерения</CardDescription>
+          <CardTitle className="text-sm">{t("meas.safety.title")}</CardTitle>
+          <CardDescription>{t("meas.safety.desc")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
           <Alert variant="destructive">
             <ShieldAlert />
-            <AlertDescription>
-              Остановить последовательность при пробое/росте утечки, перегрузке, недопустимом compliance, неустойчивости
-              или потере временной привязки.
-            </AlertDescription>
+            <AlertDescription>{t("meas.safety.stopAlert")}</AlertDescription>
           </Alert>
           <Alert>
             <ShieldAlert />
-            <AlertDescription>
-              После опыта безопасно вернуть bias и разрядить DUT по выбранному протоколу.
-            </AlertDescription>
+            <AlertDescription>{t("meas.safety.discharge")}</AlertDescription>
           </Alert>
-          <p className={cn("text-[11px] text-muted-foreground")}>
-            Коды остановки: BREAKDOWN_OR_LEAKAGE_GROWTH · OVERLOAD · COMPLIANCE · INSTABILITY · TIMING_LOSS ·
-            TAIL_NOT_SETTLED.
-          </p>
+          <p className={cn("text-[11px] text-muted-foreground")}>{t("meas.safety.codes")}</p>
         </CardContent>
       </Card>
     </div>

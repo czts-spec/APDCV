@@ -1,15 +1,17 @@
 "use client";
 /**
  * ПАНЕЛЬ ПРИБОРА — «instrument front panel» (Quick I/V / KickStart / LabVIEW):
- * ПОСТОЯННО видимые органы Run / ■ Стоп и индикаторы состояния. Приборный
- * статус — светодиоды, как на передней панели B2910BL/Е7-12: режим (симуляция),
- * выполнение, ВЧ опция, защита Е7-12, база журнала. Живые показания — DUT,
- * диапазон V, шаг, compliance, апертура.
+ * ПОСТОЯННО видимые (sticky) органы Run / ■ Abort и индикаторы состояния.
+ * Приборный статус — светодиоды, как на передней панели B2910BL/Е7-12: режим
+ * (симуляция), выполнение, HF-опция, защита Е7-12. Live-показания — DUT,
+ * диапазон V, шаг, compliance, апертура. Переключатель EN/RU — мультиязычный
+ * интерфейс (словари src/lib/i18n; терминология прибора — англоязычная).
  */
-import { Loader2, Moon, Sun, Download, Zap, Square } from "lucide-react";
+import { Loader2, Moon, Sun, Download, Zap, Square, Languages } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useSyncExternalStore } from "react";
 import { useQscvStore } from "@/lib/store";
+import { useI18n, type Lang } from "@/lib/i18n";
 import { useMeasurementRun } from "@/lib/qscv/run-actions";
 import { effectiveAperture } from "./shared";
 import { formatAmps, formatSeconds, formatVolts } from "@/lib/qscv/format";
@@ -65,6 +67,7 @@ function Readout({ label, value }: { label: string; value: string }) {
 
 export default function FrontPanel() {
   const { theme, setTheme } = useTheme();
+  const { lang, setLang, t } = useI18n();
   const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const config = useQscvStore((s) => s.config);
   const dutLabel = useQscvStore((s) => s.dutLabel);
@@ -79,9 +82,25 @@ export default function FrontPanel() {
     (r) => r.protection && (r.protection.triggered || r.protection.damaged),
   );
 
+  const langBtn = (l: Lang, text: string) => (
+    <button
+      key={l}
+      onClick={() => setLang(l)}
+      aria-pressed={lang === l}
+      className={cn(
+        "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        lang === l
+          ? "bg-primary text-primary-foreground"
+          : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+      )}
+    >
+      {text}
+    </button>
+  );
+
   return (
     <div className="border-b bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/80">
-      {/* Строка 1: логотип, название, Run/Stop, индикаторы, сервисные кнопки */}
+      {/* Строка 1: логотип, название, Run/Abort, индикаторы, сервисные кнопки */}
       <div className="flex h-14 items-center gap-3 px-4">
         <div className="flex items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-md bg-primary font-mono text-[10px] font-bold leading-none text-primary-foreground">
@@ -91,9 +110,7 @@ export default function FrontPanel() {
             <div className="text-sm font-semibold tracking-tight">
               QSCV(B2910BL)HFCV(Е7-12)
             </div>
-            <div className="text-[11px] text-muted-foreground">
-              Панель прибора + рабочее место · Методика §1–14 · METHOD (QS+HF)
-            </div>
+            <div className="text-[11px] text-muted-foreground">{t("fp.subtitle")}</div>
           </div>
         </div>
 
@@ -101,7 +118,7 @@ export default function FrontPanel() {
         <div className="ml-4 flex items-center gap-2">
           <Button size="lg" onClick={run} disabled={busy !== null} className="min-w-40">
             {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
-            {running ? "Выполняется…" : hfEnabled ? "▶ QS + HF" : "▶ Запуск"}
+            {running ? t("fp.running") : hfEnabled ? t("fp.runHf") : t("fp.run")}
           </Button>
           <Button
             size="lg"
@@ -109,28 +126,28 @@ export default function FrontPanel() {
             onClick={abort}
             disabled={!running}
             className="min-w-24 border-red-500/50 text-red-600 hover:bg-red-500/10 hover:text-red-600 dark:text-red-400 dark:hover:text-red-400"
-            title="Стоп: отменить выполнение; текущий прогон не сохраняется в журнал (§13)"
+            title={t("fp.abortTitle")}
           >
-            <Square className="h-4 w-4" /> ■ Стоп
+            <Square className="h-4 w-4" /> {t("fp.abort")}
           </Button>
         </div>
 
         {/* Индикаторы состояния прибора — постоянно видимые */}
         <div className="ml-4 hidden items-center gap-3 rounded-md border px-3 py-1.5 lg:flex">
-          <Led on={!running} color="emerald" label="СИМ" title="Webapp — офлайн-модель DUT (прибор не подключён): движок-вычислитель" />
-          <Led on={running} color="amber" label="ВЫП" title="Выполняется последовательность измерения" />
-          <Led on={hfEnabled} color="violet" label="ВЧ Е7-12" title="ВЧ опция включена: совмещённый опыт QS+HF, 1 МГц (CG)" />
+          <Led on={!running} color="emerald" label={t("fp.led.sim")} title={t("fp.led.simTitle")} />
+          <Led on={running} color="amber" label={t("fp.led.run")} title={t("fp.led.runTitle")} />
+          <Led on={hfEnabled} color="violet" label={t("fp.led.hf")} title={t("fp.led.hfTitle")} />
           <Led
             on={protectionTripped ? true : protEnabled}
             color={protectionTripped ? "red" : "emerald"}
-            label="ЗАЩИТА"
-            title={
+            label={t("fp.led.prot")}
+            title={t(
               protectionTripped
-                ? "Защита Е7-12 сработала: разворот рампы / вердикт (см. панель «Измерение»)"
+                ? "fp.led.protTitle.tripped"
                 : protEnabled
-                  ? "Защита Е7-12 включена (детектор производной утечки)"
-                  : "Защита Е7-12 выключена"
-            }
+                  ? "fp.led.protTitle.on"
+                  : "fp.led.protTitle.off",
+            )}
           />
         </div>
 
@@ -138,16 +155,27 @@ export default function FrontPanel() {
           <a
             href="/api/download/script"
             className="inline-flex h-9 items-center gap-1.5 rounded-md border bg-card px-3 text-[12px] font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            title="Автономный однофайловый скрипт: tkinter-воркбенч + PyVISA (опционально), фемтофарады, совмещённый опыт QS+HF (Е7-12)"
+            title={t("fp.download.title")}
           >
             <Download className="h-4 w-4" />
-            <span className="hidden whitespace-nowrap xl:inline">qscvHF_b2910bl712.py · фФ + ВЧ (Е7-12)</span>
-            <span className="whitespace-nowrap xl:hidden">скрипт .py</span>
+            <span className="hidden whitespace-nowrap xl:inline">{t("fp.download.full")}</span>
+            <span className="whitespace-nowrap xl:hidden">{t("fp.download.short")}</span>
           </a>
+          {/* Мультиязычный интерфейс: EN / RU */}
+          <div
+            className="flex items-center gap-0.5 rounded-md border bg-card px-1 py-0.5"
+            title={t("fp.lang")}
+            role="group"
+            aria-label={t("fp.lang")}
+          >
+            <Languages className="mx-0.5 h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+            {langBtn("en", "EN")}
+            {langBtn("ru", "RU")}
+          </div>
           <Button
             variant="ghost"
             size="icon"
-            aria-label="Переключить тему"
+            aria-label={t("fp.theme")}
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
           >
             {mounted && theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -155,29 +183,33 @@ export default function FrontPanel() {
         </div>
       </div>
 
-      {/* Строка 2: живые показания программы измерения */}
+      {/* Строка 2: Live-показания программы измерения */}
       <div className="flex flex-wrap items-stretch gap-2 border-t px-4 py-1.5">
         <Readout label="DUT" value={dutLabel} />
-        <Readout label="V диапазон" value={`${formatVolts(config.vStart_V)} … ${formatVolts(config.vEnd_V)}`} />
-        <Readout label="ΔV шаг" value={formatVolts(config.vStep_V)} />
-        <Readout label="апертур/шаг" value={String(config.trigCount)} />
-        <Readout label="апертура" value={formatSeconds(aperture.seconds)} />
-        <Readout label="I comp" value={formatAmps(config.iCompliance_A)} />
+        <Readout label={t("fp.readout.vrange")} value={`${formatVolts(config.vStart_V)} … ${formatVolts(config.vEnd_V)}`} />
+        <Readout label={t("fp.readout.vstep")} value={formatVolts(config.vStep_V)} />
+        <Readout label={t("fp.readout.apertures")} value={String(config.trigCount)} />
+        <Readout label={t("fp.readout.aperture")} value={formatSeconds(aperture.seconds)} />
+        <Readout label={t("fp.readout.icomp")} value={formatAmps(config.iCompliance_A)} />
         <Readout
-          label="протокол"
-          value={config.protocol === "aperture_charge" ? "B: зарядовый" : "A: развёртка"}
+          label={t("fp.readout.protocol")}
+          value={config.protocol === "aperture_charge" ? t("fp.readout.protB") : t("fp.readout.protA")}
         />
         <Readout
-          label="рампа"
-          value={`${config.ramp?.mode === "step" ? "шаг+скорость" : "скорость"} ${config.ramp?.rate_V_per_s ?? "—"} В/с`}
+          label={t("fp.readout.ramp")}
+          value={t(config.ramp?.mode === "step" ? "fp.readout.rampStepRate" : "fp.readout.rampRate", {
+            rate: config.ramp?.rate_V_per_s ?? "—",
+          })}
         />
         <div className="ml-auto flex items-center gap-2 text-[11px] text-muted-foreground">
           {busy ? (
-            <span className="font-medium text-amber-600 dark:text-amber-400">занят: {busy}</span>
+            <span className="font-medium text-amber-600 dark:text-amber-400">
+              {t("fp.busy", { what: t(`busy.${busy}`) })}
+            </span>
           ) : runs.length > 0 ? (
-            <span>прогонов: {runs.length}</span>
+            <span>{t("fp.runsCount", { n: runs.length })}</span>
           ) : (
-            <span>режим симуляции (прибор не подключён)</span>
+            <span>{t("fp.simMode")}</span>
           )}
         </div>
       </div>

@@ -83,7 +83,7 @@ const NUMERIC_CONFIG_FIELDS: (keyof MeasurementConfig)[] = [
 ];
 
 /**
- * Валидация паспорта программы (§5). Бросает Error с русским сообщением —
+ * Валидация паспорта программы (§5). Бросает Error с сообщением —
  * маршрут /api/run переводит это в 400.
  */
 export function validateConfig(cfg: MeasurementConfig): void {
@@ -91,73 +91,73 @@ export function validateConfig(cfg: MeasurementConfig): void {
     throw new Error(msg);
   };
   validateRampProtection(cfg);
-  if (!cfg || typeof cfg !== "object") bad("Некорректный паспорт программы");
+  if (!cfg || typeof cfg !== "object") bad("Invalid measurement passport");
   for (const f of NUMERIC_CONFIG_FIELDS) {
     const v = cfg[f] as unknown;
     if (typeof v !== "number" || !isFinite(v)) {
-      bad(`Нечисловое значение поля ${String(f)}`);
+      bad(`Non-numeric value of field ${String(f)}`);
     }
   }
   if (typeof cfg.cycles !== "number" || !isFinite(cfg.cycles) || cfg.cycles < 1) {
-    bad("cycles должен быть целым ≥ 1");
+    bad("cycles must be an integer ≥ 1");
   }
   if (!Array.isArray(cfg.directions) || cfg.directions.length === 0) {
-    bad("directions: укажите хотя бы одно направление (forward/reverse)");
+    bad("directions: specify at least one direction (forward/reverse)");
   }
   const dirSet = new Set(cfg.directions);
-  if (dirSet.size !== cfg.directions.length) bad("directions: дубликаты направлений");
+  if (dirSet.size !== cfg.directions.length) bad("directions: duplicate directions");
   for (const d of cfg.directions) {
-    if (d !== "forward" && d !== "reverse") bad(`directions: недопустимое направление «${String(d)}»`);
+    if (d !== "forward" && d !== "reverse") bad(`directions: invalid direction "${String(d)}"`);
   }
-  if (cfg.vStep_V <= 0) bad("Шаг напряжения vStep_V должен быть > 0");
-  if (cfg.vEnd_V === cfg.vStart_V) bad("vEnd_V не должен совпадать с vStart_V");
-  if (cfg.lineFreq_Hz <= 0) bad("Частота сети lineFreq_Hz должна быть > 0");
-  if (cfg.iCompliance_A <= 0) bad("Комплаенс iCompliance_A должен быть > 0");
-  if (cfg.iRangeMode === "fixed" && cfg.iRange_A <= 0) bad("Фиксированный диапазон iRange_A должен быть > 0");
-  if (cfg.trigInterval_s <= 0) bad("Период триггера trigInterval_s должен быть > 0");
-  if (cfg.tranDelay_s < 0) bad("Задержка источника tranDelay_s должна быть ≥ 0");
-  if (cfg.acqDelay_s < 0) bad("Задержка измерения acqDelay_s должна быть ≥ 0");
-  if (cfg.tranTime_s <= 0) bad("Длительность перехода источника tranTime_s должна быть > 0");
-  if (cfg.preBiasDuration_s < 0) bad("Длительность подготовки preBiasDuration_s должна быть ≥ 0");
-  if (cfg.tailPoints < 3) bad("tailPoints должен быть ≥ 3");
-  if (cfg.tailLimit_A <= 0) bad("Допуск хвоста tailLimit_A должен быть > 0");
-  if (cfg.slopeLimit_A_s <= 0) bad("Допуск наклона slopeLimit_A_s должен быть > 0");
-  if (cfg.kFactor <= 0) bad("Коэффициент k должен быть > 0");
+  if (cfg.vStep_V <= 0) bad("Voltage step vStep_V must be > 0");
+  if (cfg.vEnd_V === cfg.vStart_V) bad("vEnd_V must not equal vStart_V");
+  if (cfg.lineFreq_Hz <= 0) bad("Line frequency lineFreq_Hz must be > 0");
+  if (cfg.iCompliance_A <= 0) bad("Current compliance iCompliance_A must be > 0");
+  if (cfg.iRangeMode === "fixed" && cfg.iRange_A <= 0) bad("Fixed current range iRange_A must be > 0");
+  if (cfg.trigInterval_s <= 0) bad("Trigger period trigInterval_s must be > 0");
+  if (cfg.tranDelay_s < 0) bad("Source delay tranDelay_s must be ≥ 0");
+  if (cfg.acqDelay_s < 0) bad("Acquisition delay acqDelay_s must be ≥ 0");
+  if (cfg.tranTime_s <= 0) bad("Source transition duration tranTime_s must be > 0");
+  if (cfg.preBiasDuration_s < 0) bad("Pre-bias duration preBiasDuration_s must be ≥ 0");
+  if (cfg.tailPoints < 3) bad("tailPoints must be ≥ 3");
+  if (cfg.tailLimit_A <= 0) bad("Tail limit tailLimit_A must be > 0");
+  if (cfg.slopeLimit_A_s <= 0) bad("Slope limit slopeLimit_A_s must be > 0");
+  if (cfg.kFactor <= 0) bad("Coverage factor k must be > 0");
   if (
     cfg.uCurrentCommon_A < 0 || cfg.uLeakCommon_A < 0 || cfg.uClockRel < 0 ||
     cfg.uDv_V < 0 || cfg.uIOffset_A < 0 || cfg.uIGainRel < 0
   ) {
-    bad("Неопределённости не могут быть отрицательными");
+    bad("Uncertainties must not be negative");
   }
   if (cfg.gapMode === "model" && cfg.fitModel === "none") {
-    bad("Коррекция пропусков по модели требует fitModel = exp1 или exp2");
+    bad("Gap correction by model requires fitModel = exp1 or exp2");
   }
   if (cfg.gapMode === "bound" && !(cfg.gapCurrentBound_A > 0)) {
-    bad("Режим пропусков bound требует gapCurrentBound_A > 0");
+    bad("Gap mode \"bound\" requires gapCurrentBound_A > 0");
   }
 
   const aperture = apertureFromConfig(cfg);
   if (cfg.protocol === "aperture_charge") {
     if (cfg.trigCount < 8) {
-      bad("Протокол B (aperture_charge) требует trigCount ≥ 8 окон на шаг (анализ хвоста)");
+      bad("Protocol B (aperture_charge) requires trigCount ≥ 8 windows per step (tail analysis)");
     }
     if (aperture > cfg.trigInterval_s) {
       bad(
-        `Длительность апертуры (${aperture} с) превышает период триггера (${cfg.trigInterval_s} с): ` +
-          "уменьшите апертуру или увеличьте интервал",
+        `Aperture duration (${aperture} s) exceeds the trigger period (${cfg.trigInterval_s} s): ` +
+          "reduce the aperture or increase the interval",
       );
     }
     if (cfg.uIOffset_A <= 0 && cfg.uIGainRel <= 0) {
-      bad("Для протокола B требуется положительная неопределённость тока (uIOffset_A или uIGainRel)");
+      bad("Protocol B requires a positive current uncertainty (uIOffset_A or uIGainRel)");
     }
   } else {
     if (cfg.acqDelay_s + aperture > cfg.trigInterval_s) {
       bad(
-        "Протокол A: апертура должна укладываться в период ступени (acqDelay + апертура ≤ trigInterval)",
+        "Protocol A: the aperture must fit within the step period (acqDelay + aperture ≤ trigInterval)",
       );
     }
     if (cfg.tranDelay_s + cfg.tranTime_s > cfg.trigInterval_s) {
-      bad("Протокол A: переход источника должен завершаться внутри периода ступени");
+      bad("Protocol A: the source transition must complete within the step period");
     }
   }
 }
@@ -234,7 +234,7 @@ export function executeMeasurement(
     validateE712(e712);
     if (cfg.protocol !== "aperture_charge") {
       throw new Error(
-        "Совмещённый опыт QS+HF требует протокол B (aperture_charge): несколько апертурных средних на шаг (METHOD §3)",
+        "Combined QS+HF experiment requires protocol B (aperture_charge): multiple aperture averages per step (METHOD §3)",
       );
     }
   }
@@ -313,7 +313,7 @@ export function executeMeasurement(
 
   const makeRun = (direction: Direction, cycle: number): RunResult => ({
     id: uuid(),
-    label: `${direction === "forward" ? "Прямой" : "Обратный"} ход${cfg.cycles > 1 ? `, цикл ${cycle}` : ""}`,
+    label: `${direction === "forward" ? "Forward" : "Reverse"} sweep${cfg.cycles > 1 ? `, cycle ${cycle}` : ""}`,
     direction,
     cycle,
     protocol: cfg.protocol,
@@ -966,7 +966,7 @@ export function executeMeasurement(
  * (конденсатор или RC), одиночный переход 0 → dv_V.
  */
 export function executeVerification(req: VerificationRequest): VerificationResult {
-  if (!req || typeof req !== "object") throw new Error("Верификация: некорректный запрос");
+  if (!req || typeof req !== "object") throw new Error("Verification: invalid request");
   const t = req.timing;
   const numeric = [
     req.cRef_F, req.rRef_ohm, req.dv_V, req.tolerancePct, req.noise_A,
@@ -974,35 +974,35 @@ export function executeVerification(req: VerificationRequest): VerificationResul
   ];
   for (const v of numeric) {
     if (typeof v !== "number" || !isFinite(v)) {
-      throw new Error("Верификация: все параметры должны быть конечными числами");
+      throw new Error("Verification: all parameters must be finite numbers");
     }
   }
   if (req.refType !== "c" && req.refType !== "rc") {
-    throw new Error("Верификация: refType должен быть «c» или «rc»");
+    throw new Error("Verification: refType must be \"c\" or \"rc\"");
   }
-  if (req.cRef_F <= 0) throw new Error("Верификация: cRef_F должен быть > 0");
-  if (req.dv_V === 0) throw new Error("Верификация: dv_V не должен быть нулевым");
-  if (req.tolerancePct <= 0) throw new Error("Верификация: допуск tolerancePct должен быть > 0");
-  if (req.noise_A < 0) throw new Error("Верификация: шум не может быть отрицательным");
+  if (req.cRef_F <= 0) throw new Error("Verification: cRef_F must be > 0");
+  if (req.dv_V === 0) throw new Error("Verification: dv_V must not be zero");
+  if (req.tolerancePct <= 0) throw new Error("Verification: tolerance tolerancePct must be > 0");
+  if (req.noise_A < 0) throw new Error("Verification: noise must not be negative");
   if (req.refType === "rc" && !(req.rRef_ohm > 0)) {
-    throw new Error("Верификация: для refType = rc требуется rRef_ohm > 0");
+    throw new Error("Verification: refType = rc requires rRef_ohm > 0");
   }
-  if (t.count < 1) throw new Error("Верификация: количество апертур должно быть ≥ 1");
-  if (t.aperture_s <= 0) throw new Error("Верификация: апертура должна быть > 0");
-  if (t.interval_s <= 0) throw new Error("Верификация: интервал триггера должен быть > 0");
+  if (t.count < 1) throw new Error("Verification: aperture count must be ≥ 1");
+  if (t.aperture_s <= 0) throw new Error("Verification: aperture must be > 0");
+  if (t.interval_s <= 0) throw new Error("Verification: trigger interval must be > 0");
   if (t.aperture_s > t.interval_s) {
-    throw new Error("Верификация: апертура превышает интервал триггера (окна перекрываются)");
+    throw new Error("Verification: aperture exceeds the trigger interval (windows overlap)");
   }
   if (t.tranDelay_s < 0 || t.acqDelay_s < 0) {
-    throw new Error("Верификация: задержки не могут быть отрицательными");
+    throw new Error("Verification: delays must not be negative");
   }
-  if (t.tranTime_s <= 0) throw new Error("Верификация: длительность фронта должна быть > 0");
+  if (t.tranTime_s <= 0) throw new Error("Verification: transition duration must be > 0");
 
   const dut: DutModel =
     req.refType === "c"
       ? {
           kind: "ref_c",
-          label: `Эталонный конденсатор ${req.cRef_F} Ф`,
+          label: `Reference capacitor ${req.cRef_F} F`,
           c0_F: req.cRef_F,
           g_S: 0,
           branches: [],
@@ -1016,7 +1016,7 @@ export function executeVerification(req: VerificationRequest): VerificationResul
         }
       : {
           kind: "ref_rc",
-          label: `Эталон RC: ${req.cRef_F} Ф, R = ${req.rRef_ohm} Ом`,
+          label: `Reference RC: ${req.cRef_F} F, R = ${req.rRef_ohm} Ω`,
           c0_F: 0,
           g_S: 0,
           branches: [{ c_F: req.cRef_F, tau_s: req.rRef_ohm * req.cRef_F }],
@@ -1089,41 +1089,41 @@ export function executeVerification(req: VerificationRequest): VerificationResul
 
   const checks: VerificationCheck[] = [
     {
-      label: "Начало изменения напряжения",
-      value: `t = ${formatSeconds(t.tranDelay_s)}, фронт ${formatSeconds(t.tranTime_s)}`,
+      label: "Start of voltage change",
+      value: `t = ${formatSeconds(t.tranDelay_s)}, transition ${formatSeconds(t.tranTime_s)}`,
       ok: null,
     },
     {
-      label: "Задержка до первой апертуры",
+      label: "Delay to the first aperture",
       value: formatSeconds(winA[0]),
       ok: winA[0] <= t.tranDelay_s + t.tranTime_s,
     },
     {
-      label: "Длительность апертуры / вес",
+      label: "Aperture duration / weight",
       value: formatSeconds(t.aperture_s),
       ok: t.aperture_s > 0,
     },
     {
-      label: "Мёртвое время между апертурами",
+      label: "Dead time between apertures",
       value: formatSeconds(t.interval_s - t.aperture_s),
       ok: null,
-      note: "период таймера ≠ апертура (§6)",
+      note: "timer period ≠ aperture (§6)",
     },
     {
-      label: "Перегрузка / compliance",
-      value: badStatus ? "обнаружены" : "не обнаружены",
+      label: "Overload / compliance",
+      value: badStatus ? "detected" : "not detected",
       ok: !badStatus,
     },
     {
-      label: "Восстановление известного заряда C·ΔV",
+      label: "Recovery of the known charge C·ΔV",
       value: `${errorRelPct.toExponential(3)} %`,
       ok: pass,
     },
     {
-      label: "Заряд в пропусках (истина)",
+      label: "Charge in gaps (ground truth)",
       value: formatCoulombs(qInGaps),
       ok: null,
-      note: "если ≠ 0 — часть заряда не зарегистрирована",
+      note: "if ≠ 0 — part of the charge is not registered",
     },
   ];
 

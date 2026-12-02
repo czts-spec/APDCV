@@ -278,12 +278,12 @@ export function parseAcquisitionCsv(text: string): { rows: AcquisitionRow[]; err
   const errors: string[] = [];
   const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length === 0) {
-    return { rows, errors: ["Пустой CSV"] };
+    return { rows, errors: ["Empty CSV"] };
   }
   const header = splitCsvLine(lines[0]).map((h) => h.trim());
   const missing = QSCV_REQUIRED.filter((c) => !header.includes(c));
   if (missing.length > 0) {
-    return { rows, errors: [`Отсутствуют обязательные столбцы: ${missing.join(", ")}`] };
+    return { rows, errors: [`Missing required columns: ${missing.join(", ")}`] };
   }
   const idx: Record<string, number> = {};
   header.forEach((h, i) => {
@@ -295,7 +295,7 @@ export function parseAcquisitionCsv(text: string): { rows: AcquisitionRow[]; err
     const getNum = (col: string): number => {
       const v = Number(cells[idx[col]]);
       if (!isFinite(v)) {
-        errors.push(`Строка ${lineNo}: нечисловое значение «${col}» = «${cells[idx[col]]}»`);
+        errors.push(`Row ${lineNo}: non-numeric value "${col}" = "${cells[idx[col]]}"`);
         return NaN;
       }
       return v;
@@ -316,15 +316,15 @@ export function parseAcquisitionCsv(text: string): { rows: AcquisitionRow[]; err
       u_dt_s: getNum("u_dt_s"),
       pre_settled: preRaw === "true" || preRaw === "1",
     };
-    if (errors.some((e) => e.startsWith(`Строка ${lineNo}:`))) continue;
+    if (errors.some((e) => e.startsWith(`Row ${lineNo}:`))) continue;
     if (!row.run || !row.direction) {
-      errors.push(`Строка ${lineNo}: пустые run/direction`);
+      errors.push(`Row ${lineNo}: empty run/direction`);
       continue;
     }
     rows.push(row);
   }
   if (rows.length === 0 && errors.length === 0) {
-    errors.push("Нет строк данных");
+    errors.push("No data rows");
   }
   return { rows, errors };
 }

@@ -19,6 +19,7 @@ import {
   YAxis,
 } from "recharts";
 import { useQscvStore } from "@/lib/store";
+import { useI18n } from "@/lib/i18n";
 import { formatFarads, formatSci } from "@/lib/qscv/format";
 import type { RunResult } from "@/lib/qscv/types";
 import { Label } from "@/components/ui/label";
@@ -40,6 +41,7 @@ const GRAY = "#71717a";
 
 export default function HfCombinedChart() {
   const runs = useQscvStore((s) => s.runs);
+  const { t } = useI18n();
   const [runIdx, setRunIdx] = useState(0);
   const [showUnusable, setShowUnusable] = useState(true);
 
@@ -80,8 +82,7 @@ export default function HfCombinedChart() {
   if (!hasAnyHf || !run || cvData.length === 0) {
     return (
       <div className="flex h-full min-h-40 items-center justify-center rounded-md border border-dashed p-4 text-center text-sm text-muted-foreground">
-        Нет данных ВЧ-опции: включите «ВЧ опция (Е7-12)» в панели «Измерение» и выполните
-        совмещённый опыт QS + HF (▶)
+        {t("chart.hf.empty")}
       </div>
     );
   }
@@ -91,26 +92,23 @@ export default function HfCombinedChart() {
   return (
     <div className="flex h-full flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs text-muted-foreground">
-          C_sec — секущая Q–V в середине интервала (к V_mid); Cp — параллельный эквивалент
-          на 1 МГц на плато (к V_after); кривые НЕ приравниваются (METHOD §9)
-        </div>
+        <div className="text-xs text-muted-foreground">{t("chart.hf.caption")}</div>
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
             <Label htmlFor="hfz-show-unusable" className="text-xs text-muted-foreground">
-              непригодные
+              {t("chart.hf.showUnusable")}
             </Label>
             <Switch
               id="hfz-show-unusable"
               checked={showUnusable}
               onCheckedChange={setShowUnusable}
-              aria-label="Показывать непригодные точки"
+              aria-label={t("chart.hf.showUnusableAria")}
             />
           </div>
           {hfRuns.length > 1 && (
             <div className="w-56">
               <Select value={String(Math.min(runIdx, hfRuns.length - 1))} onValueChange={(v) => setRunIdx(Number(v))}>
-                <SelectTrigger aria-label="Прогон">
+                <SelectTrigger aria-label={t("chart.hf.runAria")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -145,7 +143,7 @@ export default function HfCombinedChart() {
                   domain={xDomain}
                   allowDataOverflow
                   tickFormatter={sciTick}
-                  label={{ value: "V_DUT, В", position: "insideBottom", offset: -10 }}
+                  label={{ value: t("chart.hf.xLabel"), position: "insideBottom", offset: -10 }}
                 />
                 <YAxis
                   scale={yScale}
@@ -153,16 +151,16 @@ export default function HfCombinedChart() {
                   allowDataOverflow={yScale === "log"}
                   tickFormatter={(v: number) => formatFarads(v, 2)}
                   width={86}
-                  label={{ value: "C, Ф", angle: -90, position: "insideLeft" }}
+                  label={{ value: t("chart.hf.cLabel"), angle: -90, position: "insideLeft" }}
                 />
                 <Tooltip
                   formatter={(v, n) => [formatFarads(Number(v), 4), String(n)]}
-                  labelFormatter={(v) => `V = ${formatSci(Number(v), 4)} В`}
+                  labelFormatter={(v) => `V = ${formatSci(Number(v), 4)} V`}
                 />
                 <Legend />
                 <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />
                 <Line
-                  name="C_sec, прямой"
+                  name={t("chart.hf.cSecF")}
                   dataKey="cSecF"
                   stroke={EMERALD}
                   strokeWidth={2}
@@ -171,7 +169,7 @@ export default function HfCombinedChart() {
                   isAnimationActive={false}
                 />
                 <Line
-                  name="C_sec, обратный"
+                  name={t("chart.hf.cSecR")}
                   dataKey="cSecR"
                   stroke={ORANGE}
                   strokeWidth={2}
@@ -180,7 +178,7 @@ export default function HfCombinedChart() {
                   isAnimationActive={false}
                 />
                 <Line
-                  name="Cp (1 МГц), прямой"
+                  name={t("chart.hf.cpF")}
                   dataKey="cpF"
                   stroke={VIOLET}
                   strokeWidth={2}
@@ -189,7 +187,7 @@ export default function HfCombinedChart() {
                   isAnimationActive={false}
                 />
                 <Line
-                  name="Cp (1 МГц), обратный"
+                  name={t("chart.hf.cpR")}
                   dataKey="cpR"
                   stroke={ROSE}
                   strokeWidth={2}
@@ -198,7 +196,7 @@ export default function HfCombinedChart() {
                   isAnimationActive={false}
                 />
                 <Line
-                  name="C_sec, непригодн."
+                  name={t("chart.hf.cSecBad")}
                   dataKey="cSecBadF"
                   stroke={EMERALD}
                   strokeWidth={1}
@@ -209,7 +207,7 @@ export default function HfCombinedChart() {
                   isAnimationActive={false}
                 />
                 <Line
-                  name="Cp, непригодн."
+                  name={t("chart.hf.cpBad")}
                   dataKey="cpBadF"
                   stroke={VIOLET}
                   strokeWidth={1}
@@ -244,7 +242,7 @@ export default function HfCombinedChart() {
                   domain={xDomain}
                   allowDataOverflow
                   tickFormatter={sciTick}
-                  label={{ value: "V_DUT, В", position: "insideBottom", offset: -10 }}
+                  label={{ value: t("chart.hf.xLabel"), position: "insideBottom", offset: -10 }}
                 />
                 <YAxis
                   scale={yScale}
@@ -252,15 +250,15 @@ export default function HfCombinedChart() {
                   allowDataOverflow={yScale === "log"}
                   tickFormatter={(v: number) => formatSci(v, 2)}
                   width={86}
-                  label={{ value: "Gp, См", angle: -90, position: "insideLeft" }}
+                  label={{ value: t("chart.hf.gLabel"), angle: -90, position: "insideLeft" }}
                 />
                 <Tooltip
                   formatter={(v, n) => [formatSci(Number(v), 4), String(n)]}
-                  labelFormatter={(v) => `V = ${formatSci(Number(v), 4)} В`}
+                  labelFormatter={(v) => `V = ${formatSci(Number(v), 4)} V`}
                 />
                 <Legend />
                 <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />
-                <Bar name="Gp (1 МГц)" dataKey="g" fill={VIOLET} opacity={0.7} />
+                <Bar name={t("chart.hf.gp")} dataKey="g" fill={VIOLET} opacity={0.7} />
               </ComposedChart>
             </ResponsiveContainer>
           )}

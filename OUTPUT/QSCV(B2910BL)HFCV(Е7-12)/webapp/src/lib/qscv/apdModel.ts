@@ -47,9 +47,9 @@ export interface ApdConfig {
 /** CONFIG из источника — условные (иллюстративные) значения reach-through Si APD. */
 export const DEFAULT_APD_CONFIG: ApdConfig = {
   layers: [
-    { name: "p (заряд/умножение)", N: 4e15, d: 5e-4, mu: 400 },
-    { name: "π (поглощение)", N: 1e13, d: 30e-4, mu: 450 },
-    { name: "p+ (подложка)", N: 1e19, d: 10e-4, mu: 60 },
+    { name: "p (charge/multiplication)", N: 4e15, d: 5e-4, mu: 400 },
+    { name: "π (absorption)", N: 1e13, d: 30e-4, mu: 450 },
+    { name: "p+ (substrate)", N: 1e19, d: 10e-4, mu: 60 },
   ],
   area_cm2: (100e-4) ** 2, // 100×100 мкм (из λ/L в All_bridges.md)
   eps_r: 11.7,
@@ -320,8 +320,8 @@ export interface ApdSuitabilityRow {
   wtau: number;
   /** G_p/ω, пФ */
   gpw_pF: number;
-  /** ok (δ<1) / граница (δ<5) / НЕ HF (δ≥5) — как в источнике */
-  verdict: "ok" | "граница" | "НЕ HF";
+  /** ok (δ<1) / borderline (δ<5) / not-hf (δ≥5) — как в источнике */
+  verdict: "ok" | "borderline" | "not-hf";
 }
 
 /** Таблица пригодности 1 МГц по смещению — V из {1,2,5,...,120} В (как печать источника). */
@@ -346,7 +346,7 @@ export function apdSuitabilityTable(r: ApdModelResult): ApdSuitabilityRow[] {
       delta_pct: d,
       wtau: r.wtau[k],
       gpw_pF: r.Gpw_F[k] * 1e12,
-      verdict: d < 1 ? "ok" : d < 5 ? "граница" : "НЕ HF",
+      verdict: d < 1 ? "ok" : d < 5 ? "borderline" : "not-hf",
     };
   });
 }

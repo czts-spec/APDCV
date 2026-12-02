@@ -11,7 +11,7 @@ export async function GET(
   try {
     const row = await db.run.findUnique({ where: { id } });
     if (!row) {
-      return NextResponse.json({ error: "Прогон не найден" }, { status: 404 });
+      return NextResponse.json({ error: "Run not found" }, { status: 404 });
     }
     return new NextResponse(row.resultJson, {
       headers: { "Content-Type": "application/json; charset=utf-8" },
@@ -30,6 +30,6 @@ export async function DELETE(
     await db.run.delete({ where: { id } });
     return NextResponse.json({ ok: true });
   } catch {
-    return NextResponse.json({ error: "Не удалось удалить прогон" }, { status: 400 });
+    return NextResponse.json({ error: "Failed to delete the run" }, { status: 400 });
   }
 }

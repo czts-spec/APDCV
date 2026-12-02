@@ -25,7 +25,7 @@ export async function GET() {
     // Ошибка БД — НЕ молчаливый пустой список (v1.8.0): пустой список
     // неотличим от «прогонов нет»; отказ базы виден (503).
     return NextResponse.json(
-      { error: `База недоступна, список прогонов не прочитан: ${(e as Error).message}` },
+      { error: `Database unavailable, run list not read: ${(e as Error).message}` },
       { status: 503 },
     );
   }

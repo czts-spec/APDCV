@@ -18,6 +18,11 @@ import type {
 } from "@/lib/qscv/types";
 import { DEFAULT_CONFIG, DEFAULT_E712, DEFAULT_INSTRUMENT, DUT_PRESETS } from "@/lib/qscv/types";
 
+/** Язык интерфейса (multilang: отдельные файлы — src/lib/i18n/{en,ru}). */
+export type Lang = "en" | "ru";
+
+export const LANG_STORAGE_KEY = "qscv-lang";
+
 export type TabId =
   | "equipment"
   | "passport"
@@ -45,6 +50,7 @@ export const DEFAULT_ANALYZE_OPTIONS: AnalyzeOptions = {
 
 interface QscvState {
   activeTab: TabId;
+  lang: Lang; // язык интерфейса: en | ru (словари — src/lib/i18n)
   instrument: InstrumentPassport;
   config: MeasurementConfig;
   dutLabel: string;
@@ -62,6 +68,7 @@ interface QscvState {
   busy: string | null;
 
   setTab: (t: TabId) => void;
+  setLang: (l: Lang) => void;
   setInstrument: (p: InstrumentPassport) => void;
   setConfig: (c: MeasurementConfig) => void;
   setDutLabel: (l: string) => void;
@@ -77,6 +84,7 @@ interface QscvState {
 
 export const useQscvStore = create<QscvState>((set) => ({
   activeTab: "measurement", // воркбенч: активная панель НИЖНЕЙ зоны (график — над ней)
+  lang: "en", // по умолчанию — англоязычная терминология прибора; выбор хранится в localStorage
   instrument: DEFAULT_INSTRUMENT,
   config: DEFAULT_CONFIG,
   dutLabel: "demo_qscv",
@@ -89,6 +97,14 @@ export const useQscvStore = create<QscvState>((set) => ({
   importedRows: null,
   busy: null,
   setTab: (t) => set({ activeTab: t }),
+  setLang: (l) => {
+    set({ lang: l });
+    try {
+      localStorage.setItem(LANG_STORAGE_KEY, l);
+    } catch {
+      // приватный режим — просто состояние в памяти
+    }
+  },
   setInstrument: (p) => set({ instrument: p }),
   setConfig: (c) => set({ config: c }),
   setDutLabel: (l) => set({ dutLabel: l }),

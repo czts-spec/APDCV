@@ -14,6 +14,7 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Download, Radio, ShieldAlert, TerminalSquare } from "lucide-react";
+import { useI18n } from "@/lib/i18n";
 import { useQscvStore, currentDut } from "@/lib/store";
 import { apertureSuppression, e712KopLog } from "@/lib/qscv/e712";
 import { hfCsv, jointCsv, journalCsv } from "@/lib/qscv/csv";
@@ -42,14 +43,10 @@ const ORANGE = "#f97316";
 const VIOLET = "#8b5cf6";
 const GRAY = "#71717a";
 
-const HF_NOTE =
-  "Смещение подаёт B2910BL через штатный вход Е7-12 (20 кОм — в DC-ветви, не в тракте 1 МГц). " +
-  "Внутренний блок смещения Е7-12 не пригоден к измерениям и никогда не используется: " +
-  "байты 0x48/0x40/0x5x/0x6x/0x7x запрещены на уровне драйвера.";
-
 // ============================== Паспорт и переключатель ==============================
 
 export function HfOptionCard() {
+  const { t } = useI18n();
   const config = useQscvStore((s) => s.config);
   const dutLabel = useQscvStore((s) => s.dutLabel);
   const e712 = useQscvStore((s) => s.e712);
@@ -73,14 +70,9 @@ export function HfOptionCard() {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-sm">
-          <Radio className="h-4 w-4" /> ВЧ опция — Е7-12 (совмещённый опыт QS+HF, METHOD.pdf)
+          <Radio className="h-4 w-4" /> {t("hf.title")}
         </CardTitle>
-        <CardDescription>
-          ВЧ C–V снимается ОДНОВРЕМЕННО с QS-измерением SMU на том же DUT: Е7-12 (CG, 1 МГц)
-          измеряет комплексную проводимость на плато каждого шага. Требуется протокол B
-          (aperture_charge). Запуск — общей кнопкой измерения. У Е7-12 собственный
-          VISA-ресурс (адаптер UsbGpib V2), отдельный от SMU B2910BL.
-        </CardDescription>
+        <CardDescription>{t("hf.intro")}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex items-start gap-3">
@@ -88,12 +80,10 @@ export function HfOptionCard() {
             id="hf-option-enabled"
             checked={hfEnabled}
             onCheckedChange={setHfEnabled}
-            aria-label="Включить ВЧ опцию Е7-12"
+            aria-label={t("hf.enableAria")}
           />
           <Label htmlFor="hf-option-enabled" className="cursor-pointer text-xs leading-relaxed text-muted-foreground">
-            Разрешить ВЧ C–V (Е7-12, несущая 1 МГц, только CG) в этом же опыте. Кнопка запуска
-            станет «Выполнить QS + HF»; HF-записи, совместные кривые и экспорты появятся на этой
-            вкладке ниже.
+            {t("hf.enableLabel")}
           </Label>
         </div>
 
@@ -101,13 +91,13 @@ export function HfOptionCard() {
           <>
             <Alert>
               <ShieldAlert className="h-4 w-4" />
-              <AlertTitle>Смещение от Е7-12 никогда не используется</AlertTitle>
-              <AlertDescription>{HF_NOTE}</AlertDescription>
+              <AlertTitle>{t("hf.biasTitle")}</AlertTitle>
+              <AlertDescription>{t("hf.note")}</AlertDescription>
             </Alert>
 
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
               <NumField
-                label="КОП-адрес (1..30)"
+                label={t("hf.gpibAddr")}
                 value={e712.gpibAddr}
                 onChange={(v) => patchE712({ gpibAddr: Math.round(v) })}
                 min={1}
@@ -115,49 +105,48 @@ export function HfOptionCard() {
               {/* Собственный VISA-ресурс Е7-12 — отдельная VISA-сессия, НЕ ресурс SMU */}
               <div className="col-span-2 space-y-1.5 sm:col-span-2 lg:col-span-5">
                 <Label className="text-xs" htmlFor="e712-visa-resource">
-                  VISA-ресурс Е7-12 — собственный
+                  {t("hf.visaLabel")}
                 </Label>
                 <Input
                   id="e712-visa-resource"
                   className="font-mono text-xs"
-                  placeholder="USB0::0x03EB::0x2065::…::INSTR — пусто = автопоиск UsbGpib V2"
+                  placeholder={t("hf.visaPlaceholder")}
                   value={e712.visaResource}
                   onChange={(e) => patchE712({ visaResource: e.target.value })}
                   aria-describedby="e712-visa-hint"
                 />
                 <p id="e712-visa-hint" className="text-[11px] leading-snug text-muted-foreground">
-                  Адаптер UsbGpib V2 (VID 03EB / PID 2065) — отдельная VISA-сессия, не ресурс SMU
-                  B2910BL. Пусто — автопоиск по VID/PID; КОП-адрес прибору задаётся отдельно (!addr).
+                  {t("hf.visaHint")}
                 </p>
               </div>
               <div className="space-y-1.5">
-                <Label className="text-xs">Уровень сигнала</Label>
+                <Label className="text-xs">{t("hf.level")}</Label>
                 <Select
                   value={e712.level}
                   onValueChange={(v) => patchE712({ level: v as E712Level })}
                 >
-                  <SelectTrigger className="w-full" aria-label="Уровень сигнала Е7-12">
+                  <SelectTrigger className="w-full" aria-label={t("hf.levelAria")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="x0.1">×0.1 (0.1 В)</SelectItem>
-                    <SelectItem value="x1">×1 (1.0 В)</SelectItem>
+                    <SelectItem value="x0.1">{t("hf.level.x01")}</SelectItem>
+                    <SelectItem value="x1">{t("hf.level.x1")}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label className="text-xs">Предел</Label>
+                <Label className="text-xs">{t("hf.range")}</Label>
                 <Select
                   value={String(e712.range)}
                   onValueChange={(v) =>
                     patchE712({ range: (v === "AUTO" ? "AUTO" : Number(v)) as E712Range })
                   }
                 >
-                  <SelectTrigger className="w-full" aria-label="Предел Е7-12">
+                  <SelectTrigger className="w-full" aria-label={t("hf.rangeAria")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="AUTO">АВТ</SelectItem>
+                    <SelectItem value="AUTO">{t("hf.range.auto")}</SelectItem>
                     <SelectItem value="1">1</SelectItem>
                     <SelectItem value="2">2</SelectItem>
                     <SelectItem value="3">3</SelectItem>
@@ -167,69 +156,69 @@ export function HfOptionCard() {
                 </Select>
               </div>
               <NumField
-                label="Усреднение (ЗАП на плато)"
+                label={t("hf.averages")}
                 value={e712.averages}
                 onChange={(v) => patchE712({ averages: Math.max(1, Math.round(v)) })}
                 min={1}
               />
               <NumField
-                label="Время цикла, с (0.15…0.5)"
+                label={t("hf.cycleTime")}
                 value={e712.cycleTime_s}
                 onChange={(v) => patchE712({ cycleTime_s: v })}
                 min={0.05}
               />
               <NumField
-                label="Граница синхронизации, с"
+                label={t("hf.timeBound")}
                 value={e712.timeBoundS_s}
                 onChange={(v) => patchE712({ timeBoundS_s: v })}
                 min={0}
               />
               <NumField
-                label="Vac на DUT (СКЗ), В"
+                label={t("hf.vac")}
                 value={e712.vacRms_V}
                 onChange={(v) => patchE712({ vacRms_V: v })}
                 min={0}
               />
               <NumField
-                label="R DC-ветви, Ом (штатный вход)"
+                label={t("hf.rBias")}
                 value={e712.rBias_ohm}
                 onChange={(v) => patchE712({ rBias_ohm: v })}
                 min={0}
-                hint="METHOD §2/§11: 20 кОм; только DC-ветвь, не тракт 1 МГц"
+                hint={t("hf.rBiasHint")}
               />
               <NumField
-                label="u(Cp)/Cp — шум (сим.)"
+                label={t("hf.uC")}
                 value={e712.uC_rel}
                 onChange={(v) => patchE712({ uC_rel: v })}
                 min={0}
-                hint="Входные данные симуляции, не паспорт"
+                hint={t("hf.simHint")}
               />
               <NumField
-                label="u(Gp), См — шум (сим.)"
+                label={t("hf.uG")}
                 value={e712.uGAbs_S}
                 onChange={(v) => patchE712({ uGAbs_S: v })}
                 min={0}
-                hint="Входные данные симуляции, не паспорт"
+                hint={t("hf.simHint")}
               />
             </div>
 
             <div className="grid grid-cols-1 gap-2 text-xs text-muted-foreground sm:grid-cols-3">
               <div className="rounded-md border px-3 py-2">
-                τ = R·C ≈ <b>{formatSci(tauRC, 2)} с</b> — оценка RC заряда через DC-ветвь
-                (METHOD §5; не гарантирует полного измерения перехода)
+                {t("hf.tau.pre")}
+                <b>{t("hf.tau.value", { v: formatSci(tauRC, 2) })}</b>
+                {t("hf.tau.post")}
               </div>
               <div className="rounded-md border px-3 py-2">
-                Подавление 1 МГц апертурой |sin(πfT)/(πfT)| ≈{" "}
-                <b>{formatSci(suppression, 2)}</b> (T = {formatSci(apertureFromConfig(config), 2)} с; METHOD §8)
+                {t("hf.sup.pre")}
+                <b>{formatSci(suppression, 2)}</b>
+                {t("hf.sup.post", { t: formatSci(apertureFromConfig(config), 2) })}
               </div>
-              <div className="rounded-md border px-3 py-2">
-                Предел системы 200 В (§12): Е7-12 + источник + кабели + оснастка + DUT
-              </div>
+              <div className="rounded-md border px-3 py-2">{t("hf.systemLimit")}</div>
             </div>
 
             <div>
               <Button variant="outline" onClick={() => setE712(DEFAULT_E712)}>
-                Сбросить паспорт Е7-12
+                {t("hf.reset")}
               </Button>
             </div>
           </>
@@ -242,6 +231,7 @@ export function HfOptionCard() {
 // ============================== Результаты совмещённого опыта ==============================
 
 export function HfResultsSection() {
+  const { t } = useI18n();
   const config = useQscvStore((s) => s.config);
   const e712 = useQscvStore((s) => s.e712);
   const runs = useQscvStore((s) => s.runs);
@@ -254,11 +244,11 @@ export function HfResultsSection() {
 
   const exportCsv = (text: string, filename: string) => {
     if (!text || text.trim() === "") {
-      toast.error("Нет данных: сначала выполните совмещённый опыт QS + HF");
+      toast.error(t("hf.export.empty"));
       return;
     }
     downloadText(text, filename, "text/csv", true);
-    toast.success(`Файл записан: ${filename}`);
+    toast.success(t("hf.export.written", { file: filename }));
   };
 
   const kopLog = (() => {
@@ -281,28 +271,25 @@ export function HfResultsSection() {
       {/* ====================== Совместные записи ====================== */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Совместные записи QS+HF (§9)</CardTitle>
-          <CardDescription>
-            Связь по run/direction/step; окно HF ± граница синхронизации — на плато;
-            разность DC (vdc против V_after) — диагностика
-          </CardDescription>
+          <CardTitle className="text-sm">{t("hf.recordsTitle")}</CardTitle>
+          <CardDescription>{t("hf.recordsDesc")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <ScrollBox className="max-h-96">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Шаг</TableHead>
-                  <TableHead>Напр.</TableHead>
-                  <TableHead className="text-right">V_S до→после, В</TableHead>
-                  <TableHead className="text-right">V_DUT до→после, В</TableHead>
-                  <TableHead className="text-right">I_bias, А</TableHead>
-                  <TableHead className="text-right">C_sec, Ф</TableHead>
-                  <TableHead className="text-right">Cp (1 МГц), Ф</TableHead>
-                  <TableHead className="text-right">Gp, См</TableHead>
-                  <TableHead className="text-right">Δ DC, В</TableHead>
-                  <TableHead>Плато</TableHead>
-                  <TableHead>HF-зап.</TableHead>
+                  <TableHead>{t("hf.col.step")}</TableHead>
+                  <TableHead>{t("hf.col.dir")}</TableHead>
+                  <TableHead className="text-right">{t("hf.col.vs")}</TableHead>
+                  <TableHead className="text-right">{t("hf.col.vdut")}</TableHead>
+                  <TableHead className="text-right">{t("hf.col.ibias")}</TableHead>
+                  <TableHead className="text-right">{t("hf.col.csec")}</TableHead>
+                  <TableHead className="text-right">{t("hf.col.cp")}</TableHead>
+                  <TableHead className="text-right">{t("hf.col.gp")}</TableHead>
+                  <TableHead className="text-right">{t("hf.col.delta")}</TableHead>
+                  <TableHead>{t("hf.col.plateau")}</TableHead>
+                  <TableHead>{t("hf.col.hfRec")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -315,7 +302,7 @@ export function HfResultsSection() {
                     return (
                       <TableRow key={`${st.direction}-${st.step}`}>
                         <TableCell>{st.step}</TableCell>
-                        <TableCell>{directionLabel(st.direction)}</TableCell>
+                        <TableCell>{directionLabel(st.direction, t)}</TableCell>
                         <TableCell className="text-right font-mono text-xs">
                           {formatSci(st.vSourceBefore_V ?? st.vBefore_V, 3)} →{" "}
                           {formatSci(st.vSourceAfter_V ?? st.vAfter_V, 3)}
@@ -339,7 +326,7 @@ export function HfResultsSection() {
                           {formatSci(st.hf![0].vdcDiff_V, 2)}
                         </TableCell>
                         <TableCell>
-                          <OkBadge ok={allInside} okText="окно на плато" failText="вне плато" />
+                          <OkBadge ok={allInside} okText={t("hf.plateau.ok")} failText={t("hf.plateau.fail")} />
                         </TableCell>
                         <TableCell>
                           <Badge variant="outline" className="font-mono text-xs">
@@ -355,7 +342,7 @@ export function HfResultsSection() {
           {run.steps.some((st) => st.flags.some((f) => f.startsWith("HF_") || f.startsWith("RC_"))) && (
             <Alert variant="destructive">
               <AlertTriangle className="h-4 w-4" />
-              <AlertTitle>Замечания методики</AlertTitle>
+              <AlertTitle>{t("hf.flagsTitle")}</AlertTitle>
               <AlertDescription>
                 {Array.from(
                   new Set(
@@ -368,10 +355,10 @@ export function HfResultsSection() {
                     (f) =>
                       `${f}: ${
                         f === "HF_NOT_ON_PLATEAU"
-                          ? "окно HF не на плато (§9)"
+                          ? t("hf.flag.HF_NOT_ON_PLATEAU")
                           : f === "HF_DC_MISMATCH"
-                            ? "разность DC превышает допуск (§9)"
-                            : "τ=R·C: заметный заряд ступени до первой апертуры (§5)"
+                            ? t("hf.flag.HF_DC_MISMATCH")
+                            : t("hf.flag.rc")
                       }`,
                   )
                   .join("; ")}
@@ -379,13 +366,15 @@ export function HfResultsSection() {
             </Alert>
           )}
           <p className="text-[11px] text-muted-foreground">
-            Конфигурация опыта: апертура {formatSci(apertureFromConfig(config), 2)} с; КОП-адрес
-            Е7-12 — {e712.gpibAddr}; VISA-ресурс Е7-12 —{" "}
-            {(e712.visaResource ?? "").trim()
-              ? (e712.visaResource ?? "").trim()
-              : "автопоиск (UsbGpib V2)"}{" "}
-            — собственный, отдельный от SMU; усреднение ЗАП — {e712.averages}; Vac —{" "}
-            {e712.vacRms_V} В (СКЗ).
+            {t("hf.runConfig", {
+              ap: formatSci(apertureFromConfig(config), 2),
+              addr: e712.gpibAddr,
+              visa: (e712.visaResource ?? "").trim()
+                ? (e712.visaResource ?? "").trim()
+                : t("hf.visaAutodetect"),
+              avg: e712.averages,
+              vac: e712.vacRms_V,
+            })}
           </p>
         </CardContent>
       </Card>
@@ -394,19 +383,16 @@ export function HfResultsSection() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-sm">
-            <Download className="h-4 w-4" /> Экспорт ВЧ-опции (форматы qscv_final.py, METHOD §11)
+            <Download className="h-4 w-4" /> {t("hf.exportTitle")}
           </CardTitle>
-          <CardDescription>
-            hf.csv — одна строка на HF-измерение; acquisition.csv — c колонками
-            --derive-voltage; КОП-журнал — обмен с Е7-12 для реального прогона
-          </CardDescription>
+          <CardDescription>{t("hf.exportDesc")}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-3">
           <Button
             variant="outline"
             onClick={() => exportCsv(hfCsv(run), `hf_${run.direction}.csv`)}
           >
-            hf.csv (Е7-12, §11)
+            {t("hf.btn.hfCsv")}
           </Button>
           <Button
             variant="outline"
@@ -414,26 +400,26 @@ export function HfResultsSection() {
               exportCsv(journalCsv(run, "qscv_final_hf"), `acquisition_${run.direction}.csv`)
             }
           >
-            acquisition.csv (+ derive-voltage)
+            {t("hf.btn.acqCsv")}
           </Button>
           <Button
             variant="outline"
             onClick={() => exportCsv(jointCsv(run), `joint_records_${run.direction}.csv`)}
           >
-            joint_records.csv (§9)
+            {t("hf.btn.jointCsv")}
           </Button>
           <Button
             variant="outline"
             onClick={() => {
               if (!kopLog) {
-                toast.error("Нет данных для КОП-журнала");
+                toast.error(t("hf.kop.empty"));
                 return;
               }
               downloadText(kopLog, `e712_kop_${run.direction}.log`, "text/plain");
-              toast.success("КОП-журнал Е7-12 записан");
+              toast.success(t("hf.kop.written"));
             }}
           >
-            <TerminalSquare className="mr-2 h-4 w-4" /> КОП-журнал Е7-12
+            <TerminalSquare className="mr-2 h-4 w-4" /> {t("hf.btn.kopLog")}
           </Button>
         </CardContent>
       </Card>

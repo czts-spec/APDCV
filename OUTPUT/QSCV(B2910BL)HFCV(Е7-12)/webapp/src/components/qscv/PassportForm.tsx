@@ -18,6 +18,7 @@ import {
   type SpeedMode,
 } from "@/lib/qscv/types";
 import { formatAmps, formatEng, formatFarads, formatSeconds } from "@/lib/qscv/format";
+import { useI18n } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -28,35 +29,35 @@ import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
-import { NumField, PanelHeader, TimingDiagram, effectiveAperture } from "./shared";
+import { NumField, PanelHeader, TimingDiagram, effectiveAperture, protocolLabel } from "./shared";
 import { buildRampPlan } from "@/lib/qscv/protection";
 import { apertureTimes } from "@/lib/qscv/smu";
 
 const CURRENT_RANGES: { value: number; label: string }[] = [
-  { value: 10e-9, label: "10 нА" },
-  { value: 100e-9, label: "100 нА" },
-  { value: 1e-6, label: "1 мкА" },
-  { value: 10e-6, label: "10 мкА" },
-  { value: 100e-6, label: "100 мкА" },
-  { value: 1e-3, label: "1 мА" },
-  { value: 10e-3, label: "10 мА" },
-  { value: 100e-3, label: "100 мА" },
+  { value: 10e-9, label: "10 nA" },
+  { value: 100e-9, label: "100 nA" },
+  { value: 1e-6, label: "1 µA" },
+  { value: 10e-6, label: "10 µA" },
+  { value: 100e-6, label: "100 µA" },
+  { value: 1e-3, label: "1 mA" },
+  { value: 10e-3, label: "10 mA" },
+  { value: 100e-3, label: "100 mA" },
 ];
 
-const BACKGROUND_MODES: { value: BackgroundMode; label: string; desc: string }[] = [
-  { value: "none", label: "none", desc: "фон не вычитается" },
-  { value: "mean_tail", label: "mean_tail", desc: "постоянный фон из среднего хвоста" },
-  { value: "linear_tail", label: "linear_tail", desc: "линейный фон B+S(t−t̄) из хвоста" },
-  { value: "blank", label: "blank", desc: "фон из blank-измерения (оснастка без DUT)" },
+const BACKGROUND_MODES: { value: BackgroundMode; label: string; descKey: string }[] = [
+  { value: "none", label: "none", descKey: "passport.bg.none" },
+  { value: "mean_tail", label: "mean_tail", descKey: "passport.bg.meanTail" },
+  { value: "linear_tail", label: "linear_tail", descKey: "passport.bg.linearTail" },
+  { value: "blank", label: "blank", descKey: "passport.bg.blank" },
 ];
 
-const SPEED_MODES: { value: SpeedMode; label: string }[] = [
-  { value: "auto", label: "AUTO" },
-  { value: "short", label: "SHORT (0.01 PLC)" },
-  { value: "medium", label: "MEDIUM (0.1 PLC)" },
-  { value: "normal", label: "NORMAL (1 PLC)" },
-  { value: "long", label: "LONG (10 PLC)" },
-  { value: "manual", label: "MANUAL (NPLC или апертура, с)" },
+const SPEED_MODES: { value: SpeedMode; labelKey: string }[] = [
+  { value: "auto", labelKey: "passport.speed.auto" },
+  { value: "short", labelKey: "passport.speed.short" },
+  { value: "medium", labelKey: "passport.speed.medium" },
+  { value: "normal", labelKey: "passport.speed.normal" },
+  { value: "long", labelKey: "passport.speed.long" },
+  { value: "manual", labelKey: "passport.speed.manual" },
 ];
 
 const SECTION_IDS = [
@@ -75,6 +76,7 @@ const SECTION_IDS = [
 ];
 
 export default function PassportForm() {
+  const { t } = useI18n();
   const config = useQscvStore((s) => s.config);
   const setConfig = useQscvStore((s) => s.setConfig);
   const dutLabel = useQscvStore((s) => s.dutLabel);
@@ -116,13 +118,14 @@ export default function PassportForm() {
 
   const warnings = useMemo(() => {
     const w: string[] = [];
-    if (config.vStep_V <= 0) w.push("Шаг напряжения должен быть положительным числом.");
-    if (config.vStart_V === config.vEnd_V) w.push("Начальное и конечное напряжение совпадают: развёртка не выполнится.");
+    if (config.vStep_V <= 0) w.push(t("passport.warn.vstep"));
+    if (config.vStart_V === config.vEnd_V) w.push(t("passport.warn.vstartend"));
     if (config.trigInterval_s > 0 && aperture.seconds > config.trigInterval_s)
       w.push(
-        `Апертура (${formatSeconds(aperture.seconds)}) превышает период таймера (${formatSeconds(
-          config.trigInterval_s,
-        )}): измерения будут накладываться либо триггеры будут пропущены.`,
+        t("passport.warn.apertureOver", {
+          a: formatSeconds(aperture.seconds),
+          b: formatSeconds(config.trigInterval_s),
+        }),
       );
     else if (
       config.trigInterval_s > 0 &&
@@ -130,19 +133,18 @@ export default function PassportForm() {
       aperture.seconds > 0.9 * config.trigInterval_s
     )
       w.push(
-        `Апертура (${formatSeconds(aperture.seconds)}) занимает более 90% периода таймера (${formatSeconds(
-          config.trigInterval_s,
-        )}): вместе со служебным временем измерения возможна потеря триггеров (сверить по Programming Guide). Апертура, равная периоду (соседние окна без мёртвого времени), предупреждением не отмечается.`,
+        t("passport.warn.aperture90", {
+          a: formatSeconds(aperture.seconds),
+          b: formatSeconds(config.trigInterval_s),
+        }),
       );
     if (config.trigCount < config.tailPoints + 2)
-      w.push(
-        `Число апертур на шаг (${config.trigCount}) меньше tailPoints+2 (${config.tailPoints + 2}): анализ хвоста §9 невозможен.`,
-      );
+      w.push(t("passport.warn.tailShort", { n: config.trigCount, m: config.tailPoints + 2 }));
     if (config.protocol === "kuhn_staircase" && config.trigCount !== 1)
-      w.push("Для протокола A (Кун) на ступень выполняется одиночное измерение: trigCount обычно равен 1.");
-    if (config.directions.length === 0) w.push("Не выбрано ни одного направления развёртки.");
+      w.push(t("passport.warn.kuhnSingle"));
+    if (config.directions.length === 0) w.push(t("passport.warn.noDirections"));
     return w;
-  }, [config, aperture]);
+  }, [config, aperture, t]);
 
   const dut = currentDut(dutLabel);
 
@@ -150,9 +152,9 @@ export default function PassportForm() {
     setSaving(true);
     try {
       await api.saveConfig({ config, dutLabel });
-      toast.success("Конфигурация сохранена");
+      toast.success(t("passport.toast.saved"));
     } catch (e) {
-      toast.error(`Не удалось сохранить конфигурацию: ${(e as Error).message}`);
+      toast.error(t("passport.toast.saveError", { error: (e as Error).message }));
     } finally {
       setSaving(false);
     }
@@ -160,16 +162,13 @@ export default function PassportForm() {
 
   return (
     <div className="space-y-4">
-      <PanelHeader
-        title="Паспорт программы"
-        subtitle="Методика §5: все параметры измерения задаются до запуска; численные значения согласуются с триггерной моделью B2900"
-      />
+      <PanelHeader title={t("passport.title")} subtitle={t("passport.subtitle")} />
 
       {/* Соглашения по значению полей см. в методике §5; предупреждения ниже — не блокирующие */}
       {warnings.length > 0 && (
         <Alert>
           <AlertTriangle />
-          <AlertTitle>Проверка согласованности параметров ({warnings.length})</AlertTitle>
+          <AlertTitle>{t("passport.warn.title", { n: warnings.length })}</AlertTitle>
           <AlertDescription>
             <ul className="list-disc space-y-1 pl-4">
               {warnings.map((w, i) => (
@@ -183,31 +182,41 @@ export default function PassportForm() {
       <Accordion type="multiple" defaultValue={SECTION_IDS} className="rounded-xl border bg-card px-6">
         {/* ============================== Напряжение ============================== */}
         <AccordionItem value="voltage">
-          <AccordionTrigger className="text-sm font-semibold">Напряжение</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.voltage")}</AccordionTrigger>
           <AccordionContent>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <NumField label="V начальное, В" value={config.vStart_V} onChange={(v) => upd({ vStart_V: v })} step="any" />
-              <NumField label="V конечное, В" value={config.vEnd_V} onChange={(v) => upd({ vEnd_V: v })} step="any" />
               <NumField
-                label="Шаг ΔV, В"
+                label={t("passport.v.start")}
+                value={config.vStart_V}
+                onChange={(v) => upd({ vStart_V: v })}
+                step="any"
+              />
+              <NumField
+                label={t("passport.v.stop")}
+                value={config.vEnd_V}
+                onChange={(v) => upd({ vEnd_V: v })}
+                step="any"
+              />
+              <NumField
+                label={t("passport.v.step")}
                 value={config.vStep_V}
                 onChange={(v) => upd({ vStep_V: v })}
                 step="any"
                 min={0}
-                hint="положительное число; направление задаётся Vнач → Vкон"
+                hint={t("passport.v.stepHint")}
               />
               <NumField
-                label="Повторы цикла"
+                label={t("passport.v.cycles")}
                 value={config.cycles}
                 onChange={(v) => upd({ cycles: Math.max(1, Math.round(v)) })}
                 step="1"
                 min={1}
-                hint="§7.3 п.3: повтор цикла прямого/обратного хода"
+                hint={t("passport.v.cyclesHint")}
               />
             </div>
             <Separator className="my-4" />
             <div className="space-y-2">
-              <Label className="text-xs">Направления развёртки</Label>
+              <Label className="text-xs">{t("passport.v.directions")}</Label>
               <div className="flex flex-wrap gap-4">
                 <label className="flex cursor-pointer items-center gap-2 text-sm">
                   <Checkbox
@@ -220,7 +229,7 @@ export default function PassportForm() {
                       })
                     }
                   />
-                  прямой ход
+                  {t("common.direction.forward")}
                 </label>
                 <label className="flex cursor-pointer items-center gap-2 text-sm">
                   <Checkbox
@@ -233,7 +242,7 @@ export default function PassportForm() {
                       })
                     }
                   />
-                  обратный ход
+                  {t("common.direction.reverse")}
                 </label>
               </div>
             </div>
@@ -243,73 +252,68 @@ export default function PassportForm() {
         {/* ============================== Рампа и защита Е7-12 ============================== */}
         <AccordionItem value="ramp">
           <AccordionTrigger className="text-sm font-semibold">
-            Рампа и защита Е7-12 (пробой DUT)
+            {t("passport.sec.ramp")}
           </AccordionTrigger>
           <AccordionContent>
             <Alert className="mb-4">
               <Settings2 />
-              <AlertTitle>Рампа: три числа — V начальное, V конечное, скорость</AlertTitle>
-              <AlertDescription>
-                Физически исполняемая рампа шире отчётного участка [V<sub>нач</sub>, V<sub>кон</sub>] на
-                защитных шагов с каждой стороны: скользящее среднее и скорость на границах полны, а не
-                усечены. Защитные шаги исполняются и измеряются, в журнал идут с признаком isGuard, в
-                отчёт не входят. Режим задания шага — явный выбор в конкретном измерении.
-              </AlertDescription>
+              <AlertTitle>{t("passport.ramp.title")}</AlertTitle>
+              <AlertDescription>{t("passport.ramp.desc")}</AlertDescription>
             </Alert>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1.5">
-                <Label className="text-xs">Режим задания рампы</Label>
+                <Label className="text-xs">{t("passport.ramp.mode")}</Label>
                 <Select
                   value={config.ramp.mode}
                   onValueChange={(v) => updRamp({ mode: v as "rate" | "step" })}
                 >
-                  <SelectTrigger className="w-full" aria-label="Режим задания рампы">
+                  <SelectTrigger className="w-full" aria-label={t("passport.ramp.mode")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="rate">скорость — вход (ΔV производный)</SelectItem>
-                    <SelectItem value="step">шаг и скорость — входы</SelectItem>
+                    <SelectItem value="rate">{t("passport.ramp.modeRate")}</SelectItem>
+                    <SelectItem value="step">{t("passport.ramp.modeStep")}</SelectItem>
                   </SelectContent>
                 </Select>
                 <p className="text-[11px] text-muted-foreground">
-                  {config.ramp.mode === "rate"
-                    ? "ΔV = скорость × период шага (расписание задаёт период)"
-                    : "требуемый период = ΔV/скорость; расписание длиннее — скорость ниже заданной"}
+                  {config.ramp.mode === "rate" ? t("passport.ramp.modeNoteRate") : t("passport.ramp.modeNoteStep")}
                 </p>
               </div>
               <NumField
-                label="Скорость рампы, В/с"
+                label={t("passport.ramp.rate")}
                 value={config.ramp.rate_V_per_s}
                 onChange={(v) => updRamp({ rate_V_per_s: v })}
                 step="any"
                 min={0}
-                hint="постоянная скорость на всей рампе — условие квазистатики"
+                hint={t("passport.ramp.rateHint")}
               />
               <NumField
-                label="Защитные шаги рампы"
+                label={t("passport.ramp.guardSteps")}
                 value={config.ramp.guardSteps}
                 onChange={(v) => updRamp({ guardSteps: Math.max(0, Math.round(v)) })}
                 step="1"
                 min={0}
-                hint="вынос за [Vнач, Vкон] в шагах; 3–4 = полуширина окна скользящего среднего"
+                hint={t("passport.ramp.guardHint")}
               />
               {config.ramp.mode === "step" ? (
                 <NumField
-                  label="Шаг ΔV, В"
+                  label={t("passport.v.step")}
                   value={config.vStep_V}
                   onChange={(v) => upd({ vStep_V: v })}
                   step="any"
                   min={0}
-                  hint="вход только в режиме «шаг и скорость»"
+                  hint={t("passport.ramp.stepOnlyHint")}
                 />
               ) : (
                 <div className="space-y-1.5">
-                  <Label className="text-xs">Производный ΔV, В (расчёт)</Label>
+                  <Label className="text-xs">{t("passport.ramp.derived")}</Label>
                   <div className="flex h-9 items-center rounded-md border bg-muted/50 px-3 font-mono text-sm">
                     {rampPreview.plan ? rampPreview.plan.vStepUsed_V.toPrecision(4) : "—"}
                   </div>
                   <p className="text-[11px] text-muted-foreground">
-                    = скорость × период шага {rampPreview.plan ? rampPreview.plan.stepPeriod_s.toPrecision(4) : "—"} с
+                    {t("passport.ramp.derivedNote", {
+                      p: rampPreview.plan ? rampPreview.plan.stepPeriod_s.toPrecision(4) : "—",
+                    })}
                   </p>
                 </div>
               )}
@@ -323,36 +327,38 @@ export default function PassportForm() {
             {rampPreview.plan && (
               <div className="mt-3 grid grid-cols-2 gap-2 rounded-md border bg-muted/40 p-3 text-[12px] sm:grid-cols-4">
                 <div>
-                  <div className="text-muted-foreground">Фактическая скорость</div>
+                  <div className="text-muted-foreground">{t("passport.ramp.achieved")}</div>
                   <div className="font-mono">
-                    {rampPreview.plan.achievedRate_V_per_s.toPrecision(4)} В/с
+                    {rampPreview.plan.achievedRate_V_per_s.toPrecision(4)} V/s
                     {!rampPreview.plan.rateAchieved && (
-                      <span className="ml-1 text-amber-600 dark:text-amber-400">ниже заданной!</span>
+                      <span className="ml-1 text-amber-600 dark:text-amber-400">
+                        {t("passport.ramp.belowRequested")}
+                      </span>
                     )}
                   </div>
                 </div>
                 <div>
-                  <div className="text-muted-foreground">Отчётный участок</div>
+                  <div className="text-muted-foreground">{t("passport.ramp.reported")}</div>
                   <div className="font-mono">
-                    {rampPreview.plan.reportedLow_V.toPrecision(4)} … {rampPreview.plan.reportedHigh_V.toPrecision(4)} В
+                    {rampPreview.plan.reportedLow_V.toPrecision(4)} … {rampPreview.plan.reportedHigh_V.toPrecision(4)} V
                   </div>
                 </div>
                 <div>
-                  <div className="text-muted-foreground">Физическая рампа (с выносом)</div>
+                  <div className="text-muted-foreground">{t("passport.ramp.physical")}</div>
                   <div className="font-mono">
-                    {rampPreview.plan.physicalLow_V.toPrecision(4)} … {rampPreview.plan.physicalHigh_V.toPrecision(4)} В
+                    {rampPreview.plan.physicalLow_V.toPrecision(4)} … {rampPreview.plan.physicalHigh_V.toPrecision(4)} V
                   </div>
                 </div>
                 <div>
-                  <div className="text-muted-foreground">Ограничение выноса ±200 В</div>
+                  <div className="text-muted-foreground">{t("passport.ramp.clip")}</div>
                   <div className="font-mono">
                     {rampPreview.plan.clippedLow || rampPreview.plan.clippedHigh ? (
                       <span className="text-amber-600 dark:text-amber-400">
-                        {rampPreview.plan.clippedLow ? "снизу " : ""}
-                        {rampPreview.plan.clippedHigh ? "сверху" : ""}
+                        {rampPreview.plan.clippedLow ? `${t("passport.ramp.clipLow")} ` : ""}
+                        {rampPreview.plan.clippedHigh ? t("passport.ramp.clipHigh") : ""}
                       </span>
                     ) : (
-                      "нет"
+                      t("passport.ramp.clipNone")
                     )}
                   </div>
                 </div>
@@ -363,13 +369,8 @@ export default function PassportForm() {
 
             <div className="mb-3 flex items-center justify-between gap-4">
               <div>
-                <div className="text-sm font-semibold">Защита Е7-12 — разворот рампы, не блокировка</div>
-                <p className="text-[11px] text-muted-foreground">
-                  Аппаратной защиты нет (любой элемент тракта на 1 МГц искажает измерение либо сложнее
-                  самого прибора). Единственный датчик DC-утечки — B2910BL: детектор по 2-й/3-й
-                  производной I(V) с порогом значимости и подтверждением; срабатывание → однократный
-                  разворот рампы; не успокаивается на обратном ходу — вердикт «DUT повреждён».
-                </p>
+                <div className="text-sm font-semibold">{t("passport.ramp.protectionTitle")}</div>
+                <p className="text-[11px] text-muted-foreground">{t("passport.ramp.protectionDesc")}</p>
               </div>
               <label className="flex shrink-0 cursor-pointer items-center gap-2 text-sm">
                 <Switch
@@ -378,52 +379,50 @@ export default function PassportForm() {
                     setConfig({ ...config, protection: { ...config.protection, enabled: v } })
                   }
                 />
-                защита включена
+                {t("passport.ramp.protectionOn")}
               </label>
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1.5">
-                <Label className="text-xs">Производная детектора</Label>
+                <Label className="text-xs">{t("passport.ramp.detectorOrder")}</Label>
                 <Select
                   value={String(config.protection.detector.order)}
                   onValueChange={(v) => updDetector({ order: Number(v) === 3 ? 3 : 2 })}
                   disabled={!config.protection.enabled}
                 >
-                  <SelectTrigger className="w-full" aria-label="Порядок производной детектора">
+                  <SelectTrigger className="w-full" aria-label={t("passport.ramp.detectorOrderAria")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="2">2-я (кривизна — устойчивее)</SelectItem>
-                    <SelectItem value="3">3-я (ранняя чувствительность)</SelectItem>
+                    <SelectItem value="2">{t("passport.ramp.order2")}</SelectItem>
+                    <SelectItem value="3">{t("passport.ramp.order3")}</SelectItem>
                   </SelectContent>
                 </Select>
-                <p className="text-[11px] text-muted-foreground">
-                  пробой — нелинейный процесс: не 1-я производная
-                </p>
+                <p className="text-[11px] text-muted-foreground">{t("passport.ramp.orderNote")}</p>
               </div>
               <NumField
-                label="Причинное окно, шагов"
+                label={t("passport.ramp.window")}
                 value={config.protection.detector.windowSteps}
                 onChange={(v) => updDetector({ windowSteps: Math.max(2, Math.round(v)) })}
                 step="1"
                 min={2}
-                hint="3–4 измерения; ≥ порядок+2 (σ требует степеней свободы)"
+                hint={t("passport.ramp.windowHint")}
               />
               <NumField
-                label="Порог значимости k"
+                label={t("passport.ramp.k")}
                 value={config.protection.detector.significance_k}
                 onChange={(v) => updDetector({ significance_k: v })}
                 step="any"
                 min={0}
-                hint="срабатывание окна: a_p > k·σ(a_p) — самонормировка под шум"
+                hint={t("passport.ramp.kHint")}
               />
               <NumField
-                label="Подтверждение, окон"
+                label={t("passport.ramp.confirm")}
                 value={config.protection.detector.confirmWindows}
                 onChange={(v) => updDetector({ confirmWindows: Math.max(1, Math.round(v)) })}
                 step="1"
                 min={1}
-                hint="окон подряд — устойчивость к случайным шумам; 3–4 устойчивее"
+                hint={t("passport.ramp.confirmHint")}
               />
             </div>
           </AccordionContent>
@@ -431,40 +430,40 @@ export default function PassportForm() {
 
         {/* ============================== Ток ============================== */}
         <AccordionItem value="current">
-          <AccordionTrigger className="text-sm font-semibold">Ток</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.current")}</AccordionTrigger>
           <AccordionContent>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <NumField
-                label="Compliance, А"
+                label={t("passport.i.compliance")}
                 value={config.iCompliance_A}
                 onChange={(v) => upd({ iCompliance_A: v })}
                 step="any"
-                hint="ограничение тока защиты DUT (§4), не по максимуму SMU"
+                hint={t("passport.i.complianceHint")}
               />
               <div className="space-y-1.5">
-                <Label className="text-xs">Режим диапазона</Label>
+                <Label className="text-xs">{t("passport.i.rangeMode")}</Label>
                 <Select
                   value={config.iRangeMode}
                   onValueChange={(v) => upd({ iRangeMode: v as "auto" | "fixed" })}
                 >
-                  <SelectTrigger className="w-full" aria-label="Режим диапазона тока">
+                  <SelectTrigger className="w-full" aria-label={t("passport.i.rangeModeAria")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="auto">auto (автопереключение)</SelectItem>
-                    <SelectItem value="fixed">fixed (фиксированный)</SelectItem>
+                    <SelectItem value="auto">{t("passport.i.auto")}</SelectItem>
+                    <SelectItem value="fixed">{t("passport.i.fixed")}</SelectItem>
                   </SelectContent>
                 </Select>
-                <p className="text-[11px] text-muted-foreground">autorange полезен, когда ток меняется на порядки</p>
+                <p className="text-[11px] text-muted-foreground">{t("passport.i.autorangeNote")}</p>
               </div>
               <div className="space-y-1.5">
-                <Label className="text-xs">Диапазон тока</Label>
+                <Label className="text-xs">{t("passport.i.range")}</Label>
                 <Select
                   value={String(config.iRange_A)}
                   onValueChange={(v) => upd({ iRange_A: parseFloat(v) })}
                   disabled={config.iRangeMode === "auto"}
                 >
-                  <SelectTrigger className="w-full" aria-label="Диапазон тока">
+                  <SelectTrigger className="w-full" aria-label={t("passport.i.range")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -475,7 +474,7 @@ export default function PassportForm() {
                     ))}
                   </SelectContent>
                 </Select>
-                <p className="text-[11px] text-muted-foreground">измерительные диапазоны B2900B/BL</p>
+                <p className="text-[11px] text-muted-foreground">{t("passport.i.rangesNote")}</p>
               </div>
             </div>
           </AccordionContent>
@@ -483,19 +482,19 @@ export default function PassportForm() {
 
         {/* ============================== Интегрирование ============================== */}
         <AccordionItem value="integration">
-          <AccordionTrigger className="text-sm font-semibold">Интегрирование (§5)</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.integration")}</AccordionTrigger>
           <AccordionContent>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <div className="space-y-1.5">
-                <Label className="text-xs">Режим скорости (User&apos;s Guide)</Label>
+                <Label className="text-xs">{t("passport.int.speedMode")}</Label>
                 <Select value={config.speedMode} onValueChange={(v) => upd({ speedMode: v as SpeedMode })}>
-                  <SelectTrigger className="w-full" aria-label="Режим скорости">
+                  <SelectTrigger className="w-full" aria-label={t("passport.int.speedModeAria")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {SPEED_MODES.map((m) => (
                       <SelectItem key={m.value} value={m.value}>
-                        {m.label}
+                        {t(m.labelKey)}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -503,18 +502,18 @@ export default function PassportForm() {
                 <p className="text-[11px] text-muted-foreground">{aperture.note}</p>
               </div>
               <div className="space-y-1.5">
-                <Label className="text-xs">Задание апертуры (MANUAL)</Label>
+                <Label className="text-xs">{t("passport.int.apertureEntry")}</Label>
                 <Select
                   value={config.apertureMode}
                   onValueChange={(v) => upd({ apertureMode: v as "nplc" | "seconds" })}
                   disabled={config.speedMode !== "manual"}
                 >
-                  <SelectTrigger className="w-full" aria-label="Задание апертуры">
+                  <SelectTrigger className="w-full" aria-label={t("passport.int.apertureEntryAria")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="nplc">NPLC (число периодов сети)</SelectItem>
-                    <SelectItem value="seconds">секунды</SelectItem>
+                    <SelectItem value="nplc">{t("passport.int.nplc")}</SelectItem>
+                    <SelectItem value="seconds">{t("passport.int.seconds")}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -525,79 +524,82 @@ export default function PassportForm() {
                   onChange={(v) => upd({ nplc: v })}
                   step="0.01"
                   min={0.01}
-                  hint="число периодов сети на одно измерение"
+                  hint={t("passport.int.nplcHint")}
                 />
               )}
               {config.speedMode === "manual" && config.apertureMode === "seconds" && (
                 <NumField
-                  label="Апертура, с"
+                  label={t("passport.int.aperture")}
                   value={config.aperture_s}
                   onChange={(v) => upd({ aperture_s: v })}
                   step="any"
                   min={0}
-                  hint="длительность интегрирования одного отсчёта"
+                  hint={t("passport.int.apertureHint")}
                 />
               )}
               <div className="space-y-1.5">
-                <Label className="text-xs">Частота сети, Гц</Label>
+                <Label className="text-xs">{t("passport.int.lineFreq")}</Label>
                 <Select value={String(config.lineFreq_Hz)} onValueChange={(v) => upd({ lineFreq_Hz: parseFloat(v) })}>
-                  <SelectTrigger className="w-full" aria-label="Частота сети">
+                  <SelectTrigger className="w-full" aria-label={t("passport.int.lineFreqAria")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="50">50 Гц</SelectItem>
-                    <SelectItem value="60">60 Гц</SelectItem>
+                    <SelectItem value="50">50 Hz</SelectItem>
+                    <SelectItem value="60">60 Hz</SelectItem>
                   </SelectContent>
                 </Select>
-                <p className="text-[11px] text-muted-foreground">фактическая частота сети на объекте</p>
+                <p className="text-[11px] text-muted-foreground">{t("passport.int.lineFreqNote")}</p>
               </div>
             </div>
             <div className="mt-3 rounded-md bg-muted/50 px-3 py-2 font-mono text-xs">
-              Апертура: {formatSeconds(aperture.seconds)} ({aperture.nplc.toFixed(aperture.nplc < 0.1 ? 3 : 2)} PLC)
+              {t("passport.int.apertureLine", {
+                s: formatSeconds(aperture.seconds),
+                n: aperture.nplc.toFixed(aperture.nplc < 0.1 ? 3 : 2),
+              })}
             </div>
           </AccordionContent>
         </AccordionItem>
 
         {/* ============================== Тайминг ============================== */}
         <AccordionItem value="timing">
-          <AccordionTrigger className="text-sm font-semibold">Тайминг — триггерная модель B2900</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.timing")}</AccordionTrigger>
           <AccordionContent>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
               <NumField
-                label="Период таймера, с"
+                label={t("passport.timing.timerPeriod")}
                 value={config.trigInterval_s}
                 onChange={(v) => upd({ trigInterval_s: v })}
                 step="any"
-                hint=":TRIG:TIM — интервал между точками триггера ≠ апертура"
+                hint={t("passport.timing.timerPeriodHint")}
               />
               <NumField
-                label="Апертур на шаг"
+                label={t("passport.timing.trigCount")}
                 value={config.trigCount}
                 onChange={(v) => upd({ trigCount: Math.max(1, Math.round(v)) })}
                 step="1"
                 min={1}
-                hint=":TRIG:COUN (протокол B)"
+                hint={t("passport.timing.trigCountHint")}
               />
               <NumField
-                label="Задержка источника, с"
+                label={t("passport.timing.tranDelay")}
                 value={config.tranDelay_s}
                 onChange={(v) => upd({ tranDelay_s: v })}
                 step="any"
-                hint=":TRIG:TRAN:DEL — задержка изменения источника"
+                hint={t("passport.timing.tranDelayHint")}
               />
               <NumField
-                label="Задержка измерения, с"
+                label={t("passport.timing.acqDelay")}
                 value={config.acqDelay_s}
                 onChange={(v) => upd({ acqDelay_s: v })}
                 step="any"
-                hint=":TRIG:ACQ:DEL — задержка первой апертуры от триггера"
+                hint={t("passport.timing.acqDelayHint")}
               />
               <NumField
-                label="Длительность перехода, с"
+                label={t("passport.timing.tranTime")}
                 value={config.tranTime_s}
                 onChange={(v) => upd({ tranTime_s: v })}
                 step="any"
-                hint="модель линейного фронта источника"
+                hint={t("passport.timing.tranTimeHint")}
               />
             </div>
             <div className="mt-4 rounded-md border p-3">
@@ -610,68 +612,62 @@ export default function PassportForm() {
                 windows={5}
                 mode="config"
               />
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Схема: переход источника и первые окна апертур a_j=(j−1)·интервал+задержка, b_j=a_j+апертура. Ось —
-                относительное время от триггера перехода.
-              </p>
+              <p className="mt-1 text-[11px] text-muted-foreground">{t("passport.timing.schema")}</p>
             </div>
           </AccordionContent>
         </AccordionItem>
 
         {/* ============================== Подготовка ============================== */}
         <AccordionItem value="preparation">
-          <AccordionTrigger className="text-sm font-semibold">Подготовка (§7.1)</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.preparation")}</AccordionTrigger>
           <AccordionContent>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <NumField
-                label="Предварительный bias, В"
+                label={t("passport.prep.bias")}
                 value={config.preBias_V}
                 onChange={(v) => upd({ preBias_V: v })}
                 step="any"
-                hint="напряжение подготовки до первого шага"
+                hint={t("passport.prep.biasHint")}
               />
               <NumField
-                label="Длительность подготовки, с"
+                label={t("passport.prep.duration")}
                 value={config.preBiasDuration_s}
                 onChange={(v) => upd({ preBiasDuration_s: v })}
                 step="any"
               />
               <NumField
-                label="Критерий |dI/dt|, А/с"
+                label={t("passport.prep.dIdt")}
                 value={config.settleDIdt_A_s}
                 onChange={(v) => upd({ settleDIdt_A_s: v })}
                 step="any"
-                hint="0 = критерий установления только по времени"
+                hint={t("passport.prep.dIdtHint")}
               />
             </div>
-            <p className="mt-3 text-[11px] text-muted-foreground">
-              pre_settled=true допустим только после документированной подготовки; первый шаг ветви без неё — только
-              диагностический (§7.1).
-            </p>
+            <p className="mt-3 text-[11px] text-muted-foreground">{t("passport.prep.note")}</p>
           </AccordionContent>
         </AccordionItem>
 
         {/* ============================== Фон ============================== */}
         <AccordionItem value="background">
-          <AccordionTrigger className="text-sm font-semibold">Фон (§5)</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.background")}</AccordionTrigger>
           <AccordionContent>
             <div className="space-y-1.5">
-              <Label className="text-xs">Способ оценки фона (утечки)</Label>
+              <Label className="text-xs">{t("passport.bg.method")}</Label>
               <Select value={config.backgroundMode} onValueChange={(v) => upd({ backgroundMode: v as BackgroundMode })}>
-                <SelectTrigger className="w-full sm:w-80" aria-label="Способ оценки фона">
+                <SelectTrigger className="w-full sm:w-80" aria-label={t("passport.bg.methodAria")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {BACKGROUND_MODES.map((m) => (
                     <SelectItem key={m.value} value={m.value}>
-                      {m.label} — {m.desc}
+                      {m.label} — {t(m.descKey)}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
               <p className="text-[11px] text-muted-foreground">
-                {BACKGROUND_MODES.find((m) => m.value === config.backgroundMode)?.desc}. Весь хвост не обязательно
-                является утечкой; blank измеряется в согласованной конфигурации.
+                {t(BACKGROUND_MODES.find((m) => m.value === config.backgroundMode)?.descKey ?? "")}{" "}
+                {t("passport.bg.note")}
               </p>
             </div>
           </AccordionContent>
@@ -679,43 +675,43 @@ export default function PassportForm() {
 
         {/* ============================== Допуск ============================== */}
         <AccordionItem value="tail">
-          <AccordionTrigger className="text-sm font-semibold">Допуск хвоста и сходимости (§9)</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.tail")}</AccordionTrigger>
           <AccordionContent>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
               <NumField
-                label="Окон в хвосте N"
+                label={t("passport.tail.windows")}
                 value={config.tailPoints}
                 onChange={(v) => upd({ tailPoints: Math.max(1, Math.round(v)) })}
                 step="1"
                 min={1}
               />
               <NumField
-                label="Предел тока I_lim, А"
+                label={t("passport.tail.iLim")}
                 value={config.tailLimit_A}
                 onChange={(v) => upd({ tailLimit_A: v })}
                 step="any"
-                hint="критерий |B|+k·u(B) ≤ I_lim"
+                hint={t("passport.tail.iLimHint")}
               />
               <NumField
-                label="Предел наклона S_lim, А/с"
+                label={t("passport.tail.sLim")}
                 value={config.slopeLimit_A_s}
                 onChange={(v) => upd({ slopeLimit_A_s: v })}
                 step="any"
-                hint="критерий |S|+k·u(S) ≤ S_lim"
+                hint={t("passport.tail.sLimHint")}
               />
               <NumField
-                label="Коэффициент k"
+                label={t("passport.tail.k")}
                 value={config.kFactor}
                 onChange={(v) => upd({ kFactor: v })}
                 step="0.01"
-                hint="при k=1.96 нормальная интерпретация лишь приближённая"
+                hint={t("passport.tail.kHint")}
               />
               <NumField
-                label="Допуск сходимости, %"
+                label={t("passport.tail.conv")}
                 value={config.convergencePct}
                 onChange={(v) => upd({ convergencePct: v })}
                 step="0.1"
-                hint="сходимость заряда при удлинении записи"
+                hint={t("passport.tail.convHint")}
               />
             </div>
           </AccordionContent>
@@ -723,59 +719,57 @@ export default function PassportForm() {
 
         {/* ============================== Пропуски и модель ============================== */}
         <AccordionItem value="gaps">
-          <AccordionTrigger className="text-sm font-semibold">Пропуски и модель (qscv_final)</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.gaps")}</AccordionTrigger>
           <AccordionContent>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1.5">
-                <Label className="text-xs">Обработка пропусков</Label>
+                <Label className="text-xs">{t("passport.gaps.mode")}</Label>
                 <Select value={config.gapMode} onValueChange={(v) => upd({ gapMode: v as GapMode })}>
-                  <SelectTrigger className="w-full" aria-label="Обработка пропусков">
+                  <SelectTrigger className="w-full" aria-label={t("passport.gaps.mode")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="reject">reject — пропуск помечается</SelectItem>
-                    <SelectItem value="bound">bound — граница по току</SelectItem>
-                    <SelectItem value="model">model — интегрирование модели</SelectItem>
+                    <SelectItem value="reject">{t("passport.gaps.reject")}</SelectItem>
+                    <SelectItem value="bound">{t("passport.gaps.bound")}</SelectItem>
+                    <SelectItem value="model">{t("passport.gaps.model")}</SelectItem>
                   </SelectContent>
                 </Select>
                 <p className="text-[11px] leading-snug text-muted-foreground">
-                  {config.gapMode === "reject" && "пропуски помечаются GAPS_UNACCOUNTED; Q остаётся только зарегистрированным"}
-                  {config.gapMode === "bound" && "|Qgap| ≤ Ibound·Tgap — граница, не исправление"}
-                  {config.gapMode === "model" && "интегрирование экспоненциальной модели по пропускам — модельно зависимо"}
+                  {config.gapMode === "reject" && t("passport.gaps.rejectNote")}
+                  {config.gapMode === "bound" && t("passport.gaps.boundNote")}
+                  {config.gapMode === "model" && t("passport.gaps.modelNote")}
                 </p>
               </div>
               <NumField
-                label="Граница тока пропуска, А"
+                label={t("passport.gaps.iBound")}
                 value={config.gapCurrentBound_A}
                 onChange={(v) => upd({ gapCurrentBound_A: v })}
                 step="any"
-                hint="для bound: |Qgap| ≤ Ibound·Tgap"
+                hint={t("passport.gaps.iBoundHint")}
               />
               <div className="space-y-1.5">
-                <Label className="text-xs">Модель подгонки</Label>
+                <Label className="text-xs">{t("passport.gaps.fitModel")}</Label>
                 <Select value={config.fitModel} onValueChange={(v) => upd({ fitModel: v as FitModel })}>
-                  <SelectTrigger className="w-full" aria-label="Модель подгонки">
+                  <SelectTrigger className="w-full" aria-label={t("passport.gaps.fitModel")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">none — без подгонки</SelectItem>
-                    <SelectItem value="exp1">exp1 — одна экспонента</SelectItem>
-                    <SelectItem value="exp2">exp2 — две экспоненты</SelectItem>
+                    <SelectItem value="none">{t("passport.gaps.none")}</SelectItem>
+                    <SelectItem value="exp1">{t("passport.gaps.exp1")}</SelectItem>
+                    <SelectItem value="exp2">{t("passport.gaps.exp2")}</SelectItem>
                   </SelectContent>
                 </Select>
-                <p className="text-[11px] text-muted-foreground">
-                  i(t)=B+Σ A·m e^(−t/τ_m); подгонка локальная, без гарантии глобального решения
-                </p>
+                <p className="text-[11px] text-muted-foreground">{t("passport.gaps.fitNote")}</p>
               </div>
               <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
                 <div>
-                  <div className="text-sm font-medium">Стоп при непрошедшем хвосте</div>
-                  <div className="text-[11px] text-muted-foreground">остановить последовательность (TAIL_NOT_SETTLED)</div>
+                  <div className="text-sm font-medium">{t("passport.gaps.stopTailTitle")}</div>
+                  <div className="text-[11px] text-muted-foreground">{t("passport.gaps.stopTailDesc")}</div>
                 </div>
                 <Switch
                   checked={config.stopOnTailFail}
                   onCheckedChange={(v) => upd({ stopOnTailFail: v })}
-                  aria-label="Стоп при непрошедшем хвосте"
+                  aria-label={t("passport.gaps.stopTailTitle")}
                 />
               </div>
             </div>
@@ -784,36 +778,36 @@ export default function PassportForm() {
 
         {/* ============================== Неопределённость ============================== */}
         <AccordionItem value="uncertainty">
-          <AccordionTrigger className="text-sm font-semibold">Неопределённость (§12)</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.uncertainty")}</AccordionTrigger>
           <AccordionContent>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <NumField
-                label="u ток общий, А"
+                label={t("passport.u.current")}
                 value={config.uCurrentCommon_A}
                 onChange={(v) => upd({ uCurrentCommon_A: v })}
                 step="any"
-                hint="общий offset-член тока (не усредняется)"
+                hint={t("passport.u.currentHint")}
               />
               <NumField
-                label="u фон общий, А"
+                label={t("passport.u.leak")}
                 value={config.uLeakCommon_A}
                 onChange={(v) => upd({ uLeakCommon_A: v })}
                 step="any"
-                hint="общий член неопределённости фона"
+                hint={t("passport.u.leakHint")}
               />
               <NumField
-                label="u тактовая, отн."
+                label={t("passport.u.clock")}
                 value={config.uClockRel}
                 onChange={(v) => upd({ uClockRel: v })}
                 step="any"
-                hint="относительная неопределённость длительностей окон"
+                hint={t("passport.u.clockHint")}
               />
               <NumField
-                label="u(ΔV_DUT), В"
+                label={t("passport.u.dv")}
                 value={config.uDv_V}
                 onChange={(v) => upd({ uDv_V: v })}
                 step="any"
-                hint="неопределённость действительного приращения напряжения DUT"
+                hint={t("passport.u.dvHint")}
               />
             </div>
           </AccordionContent>
@@ -821,25 +815,25 @@ export default function PassportForm() {
 
         {/* ============================== Служебные циклы ============================== */}
         <AccordionItem value="housekeeping">
-          <AccordionTrigger className="text-sm font-semibold">Служебные циклы (§5)</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.housekeeping")}</AccordionTrigger>
           <AccordionContent>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
                 <div>
                   <div className="text-sm font-medium">Autozero</div>
-                  <div className="text-[11px] text-muted-foreground">сверять по SCPI Command Reference</div>
+                  <div className="text-[11px] text-muted-foreground">{t("passport.hk.autozeroNote")}</div>
                 </div>
                 <Switch checked={config.autozero} onCheckedChange={(v) => upd({ autozero: v })} aria-label="Autozero" />
               </div>
               <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
                 <div>
-                  <div className="text-sm font-medium">Выходной фильтр</div>
+                  <div className="text-sm font-medium">{t("passport.hk.outputFilter")}</div>
                   <div className="text-[11px] text-muted-foreground">:OUTP:FILT</div>
                 </div>
                 <Switch
                   checked={config.outputFilter}
                   onCheckedChange={(v) => upd({ outputFilter: v })}
-                  aria-label="Выходной фильтр"
+                  aria-label={t("passport.hk.outputFilter")}
                 />
               </div>
             </div>
@@ -848,28 +842,28 @@ export default function PassportForm() {
 
         {/* ============================== Шумовая модель SMU ============================== */}
         <AccordionItem value="noise">
-          <AccordionTrigger className="text-sm font-semibold">Шумовая модель SMU (симуляция)</AccordionTrigger>
+          <AccordionTrigger className="text-sm font-semibold">{t("passport.sec.noise")}</AccordionTrigger>
           <AccordionContent>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <NumField
-                label="u смещения шума, А"
+                label={t("passport.noise.ioffset")}
                 value={config.uIOffset_A}
                 onChange={(v) => upd({ uIOffset_A: v })}
                 step="any"
-                hint="белый шум на апертуру: u_i = uIOffset + uIGainRel·|I|"
+                hint={t("passport.noise.ioffsetHint")}
               />
               <NumField
-                label="u усиления, отн."
+                label={t("passport.noise.igain")}
                 value={config.uIGainRel}
                 onChange={(v) => upd({ uIGainRel: v })}
                 step="any"
               />
               <NumField
-                label="Систематический offset, А"
+                label={t("passport.noise.sysOffset")}
                 value={config.iOffset_A}
                 onChange={(v) => upd({ iOffset_A: v })}
                 step="any"
-                hint="постоянное смещение прибора — ловится blank-измерением"
+                hint={t("passport.noise.sysOffsetHint")}
               />
             </div>
           </AccordionContent>
@@ -879,23 +873,20 @@ export default function PassportForm() {
       {/* ============================== Модель DUT ============================== */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Модель DUT (симуляция)</CardTitle>
-          <CardDescription>
-            Пассивная линейная модель PHYSICAL_OBSERVER: C0 ∥ G ∥ (R,C)-ветви. Демонстрация, не аттестованная модель
-            DUT.
-          </CardDescription>
+          <CardTitle className="text-sm">{t("passport.dut.title")}</CardTitle>
+          <CardDescription>{t("passport.dut.desc")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-1.5">
-            <Label className="text-xs">Пресет модели</Label>
+            <Label className="text-xs">{t("passport.dut.preset")}</Label>
             <Select value={dutLabel} onValueChange={setDutLabel}>
-              <SelectTrigger className="w-full" aria-label="Модель DUT">
+              <SelectTrigger className="w-full" aria-label={t("passport.dut.presetAria")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {Object.entries(DUT_PRESETS).map(([key, m]) => (
+                {Object.entries(DUT_PRESETS).map(([key]) => (
                   <SelectItem key={key} value={key}>
-                    {m.label}
+                    {t(`dut.${key}.label`)}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -903,12 +894,12 @@ export default function PassportForm() {
           </div>
           <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-md border p-3">
-              <div className="text-muted-foreground">C0 (быстрая ёмкость)</div>
+              <div className="text-muted-foreground">{t("passport.dut.c0")}</div>
               <div className="font-mono">{formatFarads(dut.c0_F)}</div>
             </div>
             <div className="rounded-md border p-3">
-              <div className="text-muted-foreground">G (проводимость утечки)</div>
-              <div className="font-mono">{formatEng(dut.g_S, "См")}</div>
+              <div className="text-muted-foreground">{t("passport.dut.g")}</div>
+              <div className="font-mono">{formatEng(dut.g_S, "S")}</div>
             </div>
             {dut.kind === "mos_demo" && (
               <>
@@ -919,17 +910,17 @@ export default function PassportForm() {
                   </div>
                 </div>
                 <div className="rounded-md border p-3">
-                  <div className="text-muted-foreground">V_fb / ширина перехода</div>
+                  <div className="text-muted-foreground">{t("passport.dut.vfbWidth")}</div>
                   <div className="font-mono">
-                    {formatEng(dut.vfb_V, "В")} / {formatEng(dut.width_V, "В")}
+                    {formatEng(dut.vfb_V, "V")} / {formatEng(dut.width_V, "V")}
                   </div>
                 </div>
               </>
             )}
             {dut.branches.length === 0 && (
               <div className="rounded-md border p-3">
-                <div className="text-muted-foreground">Релаксационные ветви</div>
-                <div className="font-mono">нет</div>
+                <div className="text-muted-foreground">{t("passport.dut.branches")}</div>
+                <div className="font-mono">{t("passport.dut.branchesNone")}</div>
               </div>
             )}
           </div>
@@ -937,10 +928,10 @@ export default function PassportForm() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Ветвь</TableHead>
-                  <TableHead>C, Ф</TableHead>
-                  <TableHead>τ, с</TableHead>
-                  <TableHead>R = τ/C, Ом</TableHead>
+                  <TableHead>{t("passport.dut.col.branch")}</TableHead>
+                  <TableHead>{t("passport.dut.col.c")}</TableHead>
+                  <TableHead>{t("passport.dut.col.tau")}</TableHead>
+                  <TableHead>{t("passport.dut.col.r")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -949,16 +940,14 @@ export default function PassportForm() {
                     <TableCell className="text-xs">{i + 1}</TableCell>
                     <TableCell className="font-mono text-xs">{formatFarads(b.c_F)}</TableCell>
                     <TableCell className="font-mono text-xs">{formatSeconds(b.tau_s)}</TableCell>
-                    <TableCell className="font-mono text-xs">{formatEng(b.tau_s / b.c_F, "Ом")}</TableCell>
+                    <TableCell className="font-mono text-xs">{formatEng(b.tau_s / b.c_F, "Ω")}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
           )}
           <p className="text-[11px] text-muted-foreground">
-            {dut.kind === "mos_demo"
-              ? "Нелинейная Q_fast(V) (сигмоид C(V)) — только помеченная демонстрационная модель; методика §3: C_qs = dQ_eq/dV."
-              : "Линейная пассивная схема; истинное разложение заряда доступно в результатах (разделение §13)."}
+            {dut.kind === "mos_demo" ? t("passport.dut.mosNote") : t("passport.dut.linearNote")}
           </p>
         </CardContent>
       </Card>
@@ -966,8 +955,8 @@ export default function PassportForm() {
       {/* ============================== Пресеты ============================== */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">Пресеты конфигурации</CardTitle>
-          <CardDescription>Быстрая загрузка типовых протоколов (текущие значения будут заменены)</CardDescription>
+          <CardTitle className="text-sm">{t("passport.presets.title")}</CardTitle>
+          <CardDescription>{t("passport.presets.desc")}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
           <Button
@@ -975,11 +964,11 @@ export default function PassportForm() {
             onClick={() => {
               setConfig(DEFAULT_CONFIG);
               setDutLabel("demo_qscv");
-              toast.success("Загружен пресет: протокол B — демо qscv_final");
+              toast.success(t("passport.preset.protoBToast"));
             }}
           >
             <Settings2 className="h-4 w-4" />
-            Протокол B — демо qscv_final
+            {t("passport.preset.protoB")}
           </Button>
           <Button
             variant="outline"
@@ -1002,10 +991,10 @@ export default function PassportForm() {
                 trigCount: 1,
               });
               setDutLabel("demo_qscv");
-              toast.success("Загружен пресет: протокол A — линейная развёртка (r = 0.1 В/с)");
+              toast.success(t("passport.preset.protoAToast"));
             }}
           >
-            Протокол A — линейная развёртка (SCPI-пример)
+            {t("passport.preset.protoA")}
           </Button>
           <Button
             variant="outline"
@@ -1021,10 +1010,10 @@ export default function PassportForm() {
                 backgroundMode: "none",
               });
               setDutLabel("mos_demo");
-              toast.success("Загружен пресет: MOS-демо (протокол B)");
+              toast.success(t("passport.preset.mosToast"));
             }}
           >
-            MOS-демо (протокол B)
+            {t("passport.preset.mos")}
           </Button>
         </CardContent>
       </Card>
@@ -1033,13 +1022,16 @@ export default function PassportForm() {
       <Card>
         <CardContent className="flex flex-col gap-3 pt-6 sm:flex-row sm:items-center sm:justify-between">
           <div className="text-xs text-muted-foreground">
-            Протокол: {config.protocol === "aperture_charge" ? "B — зарядовый (апертуры)" : "A — линейная развёртка (Кун)"} ·
-            апертура {formatSeconds(aperture.seconds)} · интервал {formatSeconds(config.trigInterval_s)} · compliance{" "}
-            {formatAmps(config.iCompliance_A)}
+            {t("passport.save.summary", {
+              proto: protocolLabel(config.protocol, t),
+              ap: formatSeconds(aperture.seconds),
+              int: formatSeconds(config.trigInterval_s),
+              comp: formatAmps(config.iCompliance_A),
+            })}
           </div>
           <Button onClick={onSave} disabled={saving || busy !== null}>
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            Сохранить конфигурацию
+            {t("passport.save.button")}
           </Button>
         </CardContent>
       </Card>

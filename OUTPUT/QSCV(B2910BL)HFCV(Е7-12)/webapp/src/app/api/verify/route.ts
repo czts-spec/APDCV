@@ -9,12 +9,12 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body (not JSON)" }, { status: 400 });
   }
   const parsed = verificationRequestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: `Верификация §6: ${zodErrorText(parsed.error)}` },
+      { error: `Verification §6: ${zodErrorText(parsed.error)}` },
       { status: 400 },
     );
   }

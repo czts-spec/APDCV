@@ -12,6 +12,7 @@
 import { useCallback, useRef } from "react";
 import { toast } from "sonner";
 import { useQscvStore } from "@/lib/store";
+import { tNow } from "@/lib/i18n";
 import { api } from "@/lib/qscv/api-client";
 
 /** Активный прогон (модульный реестр: одна последовательность за раз). */
@@ -46,22 +47,23 @@ export function useMeasurementRun() {
       s.setRuns(result);
       if (hfEnabled) {
         const nHf = result.reduce((n, r) => n + r.steps.reduce((a, st) => a + (st.hf?.length ?? 0), 0), 0);
-        toast.success(
-          `Совмещённый опыт QS+HF выполнен: прогонов ${result.length}, HF-записей ${nHf} (Е7-12, CG, 1 МГц)`,
-        );
+        toast.success(tNow("run.qsHfDone", { runs: result.length, hf: nHf }));
       } else {
         toast.success(
-          `Измерение выполнено: прогонов ${result.length}, всего шагов ${result.reduce((n, r) => n + r.steps.length, 0)}`,
+          tNow("run.done", {
+            runs: result.length,
+            steps: result.reduce((n, r) => n + r.steps.length, 0),
+          }),
         );
       }
     } catch (e) {
       if (controller.signal.aborted) {
-        toast.info("Измерение остановлено (■ Стоп): результат отброшен, в журнал не записан");
+        toast.info(tNow("run.aborted"));
       } else {
         toast.error(
           s.hfEnabled
-            ? `Ошибка совмещённого опыта QS+HF: ${(e as Error).message}`
-            : `Ошибка измерения: ${(e as Error).message}`,
+            ? tNow("run.qsHfError", { error: (e as Error).message })
+            : tNow("run.error", { error: (e as Error).message }),
         );
       }
     } finally {

@@ -61,7 +61,7 @@
   KickStart, LabVIEW-панели. Run/«■ Стоп» и индикаторы состояния
   (СИМ|ПРИБОР, ВЫП, ВЧ Е7-12, ЗАЩИТА) — постоянно видимая панель
   сверху; график — ВЫШЕ настроек (вертикальный сплит PanedWindow:
-  живая секущая C–V видна при изменении параметров); оглавление
+  Live-секущая C–V видна при изменении параметров); оглавление
   слева переключает секции рабочего места (порядок опыта:
   оборудование → паспорт → фемтофарады → верификация → измерение
   (SMU + ВЧ на одном листе) → результаты → анализ → журнал → SCPI →
@@ -77,9 +77,9 @@
 
   ПАНЕЛЬ ПРИБОРА + РАБОЧЕЕ МЕСТО (v2.0.0):
   * панель прибора сверху (sticky): «▶ Выполнить»/«■ Стоп», индикаторы
-    СИМ|ПРИБОР · ВЫП · ВЧ Е7-12 · ЗАЩИТА, прогресс и живые показания
+    СИМ|ПРИБОР · ВЫП · ВЧ Е7-12 · ЗАЩИТА, прогресс и Live-показания
     (DUT, рампа, I_comp, протокол) — видны ВСЕГДА, любой секцией;
-  * рабочее место: верхняя зона — график (живая секущая C–V по текущим
+  * рабочее место: верхняя зона — график (Live-секущая C–V по текущим
     прогонам либо 3D C_p(V,f)), нижняя зона — настройки активной
     секции; секции переключает оглавление слева (та же навигация,
     что раньше вела прокрутку документа);
@@ -3275,7 +3275,7 @@ def measurement_type_self_check() -> List[str]:
     # (2) 1 МГц принадлежит только Е7-12
     for r in t.values():
         if r.hf and not r.e712:
-            out.append(f"тип {r.key}: hf без e712 — несущая 1 МГц живёт в Е7-12, "
+            out.append(f"тип {r.key}: hf без e712 — несущую 1 МГц измеряет только Е7-12, "
                        "отдельно от прибора её не измерить")
         # (3) QS-ток измеряет только B2910BL
         if r.qs and not r.smu:
@@ -7170,7 +7170,7 @@ class NumField:
 
 
 class EngField(NumField):
-    """NumField + живая подпись значения в инженерной нотации."""
+    """NumField + Live-подпись значения в инженерной нотации."""
 
     def __init__(self, master, label: str, unit_si: str, width: int = 12,
                  on_change: Optional[Callable[[], None]] = None):
@@ -11671,7 +11671,7 @@ class FrontPanelStrip:
     Keithley KickStart, LabVIEW-панели): «▶ Выполнить» и «■ Стоп» — всегда
     на экране при любой секции рабочего места; индикаторы состояния
     (СИМ|ПРИБОР · ВЫП · ВЧ Е7-12 · ЗАЩИТА); тонкий прогресс с подписью;
-    живые показания (DUT, рампа, I_comp, протокол). Панель НЕ содержит
+    Live-показания (DUT, рампа, I_comp, протокол). Панель НЕ содержит
     собственной логики измерения — только индикация и вызов методов секции
     «Измерение (§7)» (MeasurementTab._start/_stop); состояние — из App."""
 
@@ -11831,7 +11831,7 @@ class GraphStrip:
     график посередине, настройки внизу — как Keysight EasyEXPERT / Quick I/V
     для B2900 / Keithley KickStart). Две панели-вида, радиокнопки:
 
-    * «C–V (живой)» — интерактивная секущая C–V текущих прогонов
+    * «C–V (Live)» — интерактивная секущая C–V текущих прогонов
       (InteractivePlotCanvas: прямой/обратный ход, истинное значение модели,
       метка разворота защиты);
     * «3D C_p(V,f)» — модельная поверхность послойного APD (reach-through,
@@ -11850,20 +11850,20 @@ class GraphStrip:
         bar = ttk.Frame(self.frame, padding=(6, 2))
         bar.pack(fill="x")
         self.mode_var = tk.StringVar(value="cv")
-        ttk.Radiobutton(bar, text="C–V (живой)", value="cv", variable=self.mode_var,
+        ttk.Radiobutton(bar, text="C–V (Live)", value="cv", variable=self.mode_var,
                         command=self._mode_changed).pack(side="left")
         ttk.Radiobutton(bar, text="3D C_p(V,f)", value="3d", variable=self.mode_var,
                         command=self._mode_changed).pack(side="left", padx=(10, 0))
         self.caption = ttk.Label(bar, text="", foreground=COLOR_INFO, font=FONT_SMALL)
         self.caption.pack(side="left", padx=(12, 0))
 
-        # --- Вид «C–V (живой)»: секущая C–V текущих прогонов ---
+        # --- Вид «C–V (Live)»: секущая C–V текущих прогонов ---
         self.cv_holder = ttk.Frame(self.frame)
         self.cv_holder.pack(fill="both", expand=True)
         self.cv_plot = InteractivePlotCanvas(
             self.cv_holder, x_label="V середины шага, В", y_label="C_sec, Ф",
-            title="Секущая C–V (живой обзор)", allow_y_log=True,
-            zoom_hint="живая кривая — обновляется после каждого прогона")
+            title="Секущая C–V (Live)", allow_y_log=True,
+            zoom_hint="Live-кривая — обновляется после каждого прогона")
         self.cv_plot.wrap.pack(fill="both", expand=True)
 
         # --- Вид «3D C_p(V,f)»: поверхность + таблица пригодности (лениво) ---
@@ -11899,7 +11899,7 @@ class GraphStrip:
         self.select_mode(self.mode_var.get())
 
     def select_mode(self, mode: str) -> None:
-        """Показать панель графика: «cv» — живая секущая C–V, «3d» — модельная
+        """Показать панель графика: «cv» — Live-секущая C–V, «3d» — модельная
         поверхность C_p(V,f) (радиокнопки панели инструментов)."""
         if mode not in ("cv", "3d"):
             mode = "cv"
@@ -11934,10 +11934,10 @@ class GraphStrip:
             [("ok" if r[7] == "ok" else ("warn" if r[7] == "граница" else "fail"))
              for r in rows])
 
-    # ------------------------------ живой обзор C–V ------------------------------
+    # ------------------------------ Live-обзор C–V ------------------------------
 
     def refresh(self) -> None:
-        """Перестроить живую секущую C–V по текущим прогонам (после прогона,
+        """Перестроить Live-секущую C–V по текущим прогонам (после прогона,
         загрузки, смены секции). Прогон — первый с пригодными точками, иначе
         последний; линии+точки по направлениям (таблица DIRECTION_TABLE),
         истинное значение модели (офлайн) — пунктиром, разворот защиты —
@@ -11973,16 +11973,16 @@ class GraphStrip:
                 self.cv_plot.add_vline(run.protection.triggerV_V, color="#d97706",
                                        label="разворот защиты")
             self.caption.configure(
-                text=f"живой обзор: {run.label} — {len(run.steps)} шагов")
+                text=f"Live: {run.label} — {len(run.steps)} шагов")
         else:
             self.caption.configure(
-                text="живой обзор: прогонов нет — задайте параметры и «▶ Выполнить»")
+                text="Live: прогонов нет — задайте параметры и «▶ Выполнить»")
         self.cv_plot.render()
 
     def on_run_state(self, busy: bool, n_runs: int) -> None:
         """Состояние прогона в подписи панели (порт page.tsx busy/runs)."""
         if busy:
-            self.caption.configure(text="выполняется… (живой C–V обновится "
+            self.caption.configure(text="выполняется… (Live C–V обновится "
                                        "по завершении)")
         elif n_runs:
             self.caption.configure(text=f"прогонов: {n_runs}")
@@ -11994,7 +11994,7 @@ class DocumentShell:
 
     Панель прибора — сверху (FrontPanelStrip в App, постоянна); здесь —
     оглавление-док слева (те же кнопки-секции в порядке опыта) и ВЕРТИ-
-    КАЛЬНЫЙ СПЛИТ PanedWindow: ВЕРХНЯЯ зона — график (GraphStrip: живая
+    КАЛЬНЫЙ СПЛИТ PanedWindow: ВЕРХНЯЯ зона — график (GraphStrip: Live-
     секущая C–V / 3D C_p(V,f)), НИЖНЯЯ — настройки АКТИВНОЙ секции
     (прокручиваемый документ одной секции). Кнопка оглавления теперь
     ПЕРЕКЛЮЧАЕТ секцию (как вкладка), а не прокручивает полотно; каждая
@@ -12036,7 +12036,7 @@ class DocumentShell:
         right.pack(side="left", fill="both", expand=True)
         self.split = ttk.PanedWindow(right, orient="vertical")
         self.split.pack(fill="both", expand=True)
-        # ВЕРХНЯЯ зона — график (вес 3): живая кривая видна при изменении
+        # ВЕРХНЯЯ зона — график (вес 3): Live-кривая видна при изменении
         # параметров (EasyEXPERT/Quick I/KickStart-парадигма).
         self.graph_strip = GraphStrip(self.split, app)
         self.split.add(self.graph_strip.frame, weight=3)
@@ -12163,7 +12163,7 @@ class App:
     Keithley KickStart, LabVIEW): панель прибора сверху (Run/«■ Стоп» и
     индикаторы СИМ|ПРИБОР · ВЫП · ВЧ Е7-12 · ЗАЩИТА — видны всегда), рабочее
     место — оглавление-док слева, вертикальный сплит: график НАД настройками
-    (живая секущая C–V / 3D C_p(V,f)), ниже — активная секция в порядке
+    (Live-секущая C–V / 3D C_p(V,f)), ниже — активная секция в порядке
     опыта (оборудование → паспорт → фемтофарады → верификация → измерение
     (SMU + ВЧ на одном листе) → результаты → анализ → журнал → SCPI →
     справка), футер с текущими параметрами и строка состояния."""
@@ -12196,7 +12196,7 @@ class App:
         root.config(menu=menubar)
 
         # ПАНЕЛЬ ПРИБОРА (v2.0.0): заголовок + «▶ Выполнить»/«■ Стоп» +
-        # индикаторы СИМ|ПРИБОР · ВЫП · ВЧ Е7-12 · ЗАЩИТА + прогресс + живые
+        # индикаторы СИМ|ПРИБОР · ВЫП · ВЧ Е7-12 · ЗАЩИТА + прогресс + Live-
         # показания — постоянно видимая полоса НАД рабочим местом.
         self.front_panel = FrontPanelStrip(root, self)
 
@@ -12238,7 +12238,7 @@ class App:
             "journal": self.journal_tab, "reference": self.reference_tab,
         }
         # Стартовая секция — «Измерение (§7)» (v2.0.0): оператор сразу видит
-        # панель прибора, живой график и параметры на одном экране.
+        # панель прибора, Live-график и параметры на одном экране.
         self.doc.scroll_to("measurement")
         self.refresh_footer()
         root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -12257,7 +12257,7 @@ class App:
 
     def set_busy(self, busy: bool) -> None:
         """Индикация режима на панели прибора (порт page.tsx busy/runs):
-        кнопки Run/«■ Стоп», светодиод ВЫП и живые показания; подпись зоны
+        кнопки Run/«■ Стоп», светодиод ВЫП и Live-показания; подпись зоны
         графика — «выполняется…» (кривая обновится по завершении)."""
         fp = getattr(self, "front_panel", None)
         if fp is not None:
@@ -12320,7 +12320,7 @@ class App:
             "ИНТЕРФЕЙС — ПАНЕЛЬ ПРИБОРА + РАБОЧЕЕ МЕСТО (как Keysight EasyEXPERT, "
             "Quick I/V для B2900, Keithley KickStart, LabVIEW): Run/■ Стоп и "
             "индикаторы состояния прибора — постоянно видимая панель сверху; "
-            "график — ВЫШЕ настроек (живая кривая видна при изменении параметров); "
+            "график — ВЫШЕ настроек (Live-кривая видна при изменении параметров); "
             "3D C_p(V,f) — модельная поверхность послойного APD с красным срезом "
             "1 МГц (viridis, вращение перетаскиванием).\n\n"
             "Рампа с выносом (guardSteps шагов за [V_нач, V_кон]) и защита Е7-12 (пробой "

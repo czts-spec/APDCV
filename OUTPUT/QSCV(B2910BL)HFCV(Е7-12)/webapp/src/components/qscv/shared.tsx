@@ -2,13 +2,18 @@
 /**
  * Общие вспомогательные элементы QSCV-панелей (только для компонентов этой папки):
  * числовые поля, SVG-диаграмма тайминга B2900, бейджи статусов/флагов, загрузка файлов.
+ *
+ * Мультиязычность: подписи — через t() (useI18n, словари src/lib/i18n).
+ * Функции-помощники получают t явно: stopReasonText(reason, t),
+ * directionLabel(d, t), protocolLabel(p, t).
  */
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
-import { formatEng, formatSeconds } from "@/lib/qscv/format";
+import { formatEng } from "@/lib/qscv/format";
+import { useI18n, type TFn } from "@/lib/i18n";
 
 // ============================== Числовое поле ==============================
 
@@ -101,6 +106,7 @@ export function TimingDiagram({
   mode = "config",
   className,
 }: TimingDiagramProps) {
+  const { t, f } = useI18n();
   const iv = safe(interval);
   const ap = safe(aperture);
   const td = safe(tranDelay);
@@ -111,7 +117,7 @@ export function TimingDiagram({
   if (iv <= 0) {
     return (
       <div className={cn("rounded-md border bg-muted/40 px-3 py-6 text-center text-xs text-muted-foreground", className)}>
-        Период таймера должен быть положительным — диаграмма недоступна
+        {t("td.positive")}
       </div>
     );
   }
@@ -144,7 +150,7 @@ export function TimingDiagram({
   return (
     <svg
       role="img"
-      aria-label="Временная диаграмма: переход источника и окна апертур"
+      aria-label={t("td.aria")}
       viewBox={`0 0 ${W} ${H}`}
       className={cn("w-full", className)}
       style={{ height: 168 }}
@@ -170,10 +176,10 @@ export function TimingDiagram({
         strokeWidth={2}
       />
       <text x={x(0) + 4} y={vBase + 11} fontSize={10} fill="#71717a">
-        V_до
+        {t("td.vPrev")}
       </text>
       <text x={x(td + tt) + 4} y={vHigh + 10} fontSize={10} fill="#71717a">
-        V_после
+        {t("td.vNext")}
       </text>
 
       {/* задержка до первой апертуры (начальный пропуск) */}
@@ -215,10 +221,10 @@ export function TimingDiagram({
         0
       </text>
       <text x={x(lastB)} y={axisY + 15} fontSize={10} textAnchor="end" fill="currentColor" className="text-muted-foreground">
-        {formatSeconds(lastB, 2)}
+        {f.seconds(lastB, 2)}
       </text>
       <text x={x1} y={axisY + 15} fontSize={10} textAnchor="end" fill="currentColor" className="text-muted-foreground">
-        t, с
+        {t("td.t")}
       </text>
 
       {mode === "config" ? (
@@ -235,18 +241,18 @@ export function TimingDiagram({
             fill="currentColor"
             className="text-muted-foreground"
           >
-            период таймера ≠ апертура (§6)
+            {t("td.timerNote")}
           </text>
           {/* скобка «апертура» */}
           <line x1={x(aps[0].a)} y1={aTop - 6} x2={x(aps[0].b)} y2={aTop - 6} stroke="#059669" strokeWidth={1} />
           <line x1={x(aps[0].a)} y1={aTop - 9} x2={x(aps[0].a)} y2={aTop - 3} stroke="#059669" strokeWidth={1} />
           <line x1={x(aps[0].b)} y1={aTop - 9} x2={x(aps[0].b)} y2={aTop - 3} stroke="#059669" strokeWidth={1} />
           <text x={(x(aps[0].a) + x(aps[0].b)) / 2} y={aTop - 11} fontSize={11} textAnchor="middle" fill="#059669">
-            апертура
+            {t("td.aperture")}
           </text>
           {dead > 0 && (
             <text x={(x(aps[0].b) + x(aps[1]?.a ?? aps[0].a + iv)) / 2} y={(aTop + aBot) / 2 + 3} fontSize={10} textAnchor="middle" fill="#b45309">
-              мёртвое
+              {t("td.dead")}
             </text>
           )}
         </>
@@ -258,13 +264,13 @@ export function TimingDiagram({
               <line x1={x(0)} y1={aTop - 9} x2={x(0)} y2={aTop - 3} stroke="#b45309" strokeWidth={1} />
               <line x1={x(firstA)} y1={aTop - 9} x2={x(firstA)} y2={aTop - 3} stroke="#b45309" strokeWidth={1} />
               <text x={(x(0) + x(firstA)) / 2} y={aTop - 11} fontSize={11} textAnchor="middle" fill="#b45309">
-                задержка до первой апертуры
+                {t("td.delayFirst")}
               </text>
             </>
           )}
           {dead > 0 && (
             <text x={(x(aps[0].b) + x(aps[1]?.a ?? aps[0].b + dead)) / 2} y={aBot + 19} fontSize={11} textAnchor="middle" fill="#b45309">
-              мёртвое время = интервал − апертура
+              {t("td.deadTime")}
             </text>
           )}
         </>
@@ -304,7 +310,8 @@ export function FlagBadge({ flag }: { flag: string }) {
   );
 }
 
-export function OkBadge({ ok, okText = "да", failText = "нет" }: { ok: boolean; okText?: string; failText?: string }) {
+export function OkBadge({ ok, okText, failText }: { ok: boolean; okText?: string; failText?: string }) {
+  const { t } = useI18n();
   return (
     <Badge
       variant="outline"
@@ -312,7 +319,7 @@ export function OkBadge({ ok, okText = "да", failText = "нет" }: { ok: bool
         ok ? "border-emerald-500/60 text-emerald-700 dark:text-emerald-400" : "border-red-500/60 text-red-600 dark:text-red-400",
       )}
     >
-      {ok ? okText : failText}
+      {ok ? (okText ?? t("common.yes")) : (failText ?? t("common.no"))}
     </Badge>
   );
 }
@@ -321,31 +328,37 @@ export function InfoBadge({ children }: { children: React.ReactNode }) {
   return <Badge variant="outline" className="border-muted-foreground/40 text-muted-foreground">{children}</Badge>;
 }
 
-export const STOP_REASON_RU: Record<string, string> = {
-  BREAKDOWN_OR_LEAKAGE_GROWTH: "пробой / рост утечки",
-  OVERLOAD: "перегрузка диапазона измерения",
-  COMPLIANCE: "недопустимый compliance",
-  INSTABILITY: "неустойчивость",
-  TIMING_LOSS: "потеря временной привязки",
-  TAIL_NOT_SETTLED: "хвост не прошёл допуск (stopOnTailFail)",
+/** Причины остановки — ключи словаря stop.* (мультиязычные). */
+export const STOP_REASON_KEYS: Record<string, string> = {
+  BREAKDOWN_OR_LEAKAGE_GROWTH: "stop.BREAKDOWN_OR_LEAKAGE_GROWTH",
+  OVERLOAD: "stop.OVERLOAD",
+  COMPLIANCE: "stop.COMPLIANCE",
+  INSTABILITY: "stop.INSTABILITY",
+  TIMING_LOSS: "stop.TIMING_LOSS",
+  TAIL_NOT_SETTLED: "stop.TAIL_NOT_SETTLED",
   // События защиты — НЕ сбои: измерение продолжается обратной ветвью / завершается вердиктом
-  PROTECTION_REVERSAL: "защита: разворот рампы по производной утечки (однократный)",
-  PROTECTION_DUT_DAMAGED: "защита: DUT повреждён (производная не успокоилась на обратном ходу)",
+  PROTECTION_REVERSAL: "stop.PROTECTION_REVERSAL",
+  PROTECTION_DUT_DAMAGED: "stop.PROTECTION_DUT_DAMAGED",
 };
 
-export function stopReasonText(reason: string | null): string {
+/** Текст причины остановки прогона: t передаётся вызывающим компонентом
+ *  (без t — технический код причины; совместимость на время миграции панелей). */
+export function stopReasonText(reason: string | null, t?: TFn): string {
   if (!reason) return "";
-  return STOP_REASON_RU[reason] ?? reason;
+  const key = STOP_REASON_KEYS[reason];
+  return key && typeof t === "function" ? t(key) : reason;
 }
 
-export function directionLabel(d: string): string {
-  return d === "forward" ? "прямой ход" : d === "reverse" ? "обратный ход" : d;
+/** Направление развёртки: t передаётся вызывающим компонентом. */
+export function directionLabel(d: string, t?: TFn): string {
+  if (typeof t !== "function") return d;
+  return d === "forward" ? t("common.direction.forward") : d === "reverse" ? t("common.direction.reverse") : d;
 }
 
-export function protocolLabel(p: string): string {
-  return p === "aperture_charge"
-    ? "Протокол B — зарядовый (апертуры)"
-    : "Протокол A — линейная развёртка (Кун)";
+/** Название протокола: t передаётся вызывающим компонентом. */
+export function protocolLabel(p: string, t?: TFn): string {
+  if (typeof t !== "function") return p;
+  return p === "aperture_charge" ? t("common.protocol.b") : t("common.protocol.a");
 }
 
 // ============================== Файлы и буфер ==============================
@@ -373,7 +386,8 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 
 // ============================== Числа ==============================
 
-/** Апертура по speedMode / apertureMode (§5, User's Guide B2900B/BL). */
+/** Апертура по speedMode / apertureMode (§5, User's Guide B2900B/BL).
+ *  Заметки — технический английский (как сообщения самого прибора). */
 export function effectiveAperture(cfg: {
   speedMode: string;
   apertureMode: string;
@@ -384,7 +398,7 @@ export function effectiveAperture(cfg: {
   const f = cfg.lineFreq_Hz > 0 ? cfg.lineFreq_Hz : 50;
   const mode = cfg.speedMode;
   if (mode === "auto")
-    return { seconds: 1 / f, nplc: 1, note: "AUTO: 1 PLC на диапазонах 10/100 нА, иначе 0.01 PLC (зависит от диапазона)" };
+    return { seconds: 1 / f, nplc: 1, note: "AUTO: 1 PLC on 10/100 nA ranges, otherwise 0.01 PLC (range-dependent)" };
   if (mode === "short") return { seconds: 0.01 / f, nplc: 0.01, note: "SHORT: 0.01 PLC" };
   if (mode === "medium") return { seconds: 0.1 / f, nplc: 0.1, note: "MEDIUM: 0.1 PLC" };
   if (mode === "normal") return { seconds: 1 / f, nplc: 1, note: "NORMAL: 1 PLC" };
@@ -392,10 +406,10 @@ export function effectiveAperture(cfg: {
   // manual
   if (cfg.apertureMode === "nplc") {
     const n = cfg.nplc > 0 ? cfg.nplc : 0;
-    return { seconds: n / f, nplc: n, note: `MANUAL/NPLC: ${n} PLC при ${f} Гц` };
+    return { seconds: n / f, nplc: n, note: `MANUAL/NPLC: ${n} PLC at ${f} Hz` };
   }
   const s = cfg.aperture_s > 0 ? cfg.aperture_s : 0;
-  return { seconds: s, nplc: s * f, note: `MANUAL/секунды: ${formatEng(s, "с")} ≈ ${(s * f).toFixed(2)} PLC` };
+  return { seconds: s, nplc: s * f, note: `MANUAL/seconds: ${formatEng(s, "s")} ≈ ${(s * f).toFixed(2)} PLC` };
 }
 
 /** Среднее значение экспоненты по окну [a,b] (qscv_final): (τ/(b−a))·(e^(−a/τ)−e^(−b/τ)). */

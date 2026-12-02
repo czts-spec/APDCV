@@ -10,14 +10,14 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body (not JSON)" }, { status: 400 });
   }
   // Структурная проверка (v1.8.0): прежде тело приводилось `as Partial<…>`;
   // невычисляемые значения подставлялись умолчаниями молча.
   const parsed = scpiRequestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: `SCPI-запрос: ${zodErrorText(parsed.error)}` },
+      { error: `SCPI request: ${zodErrorText(parsed.error)}` },
       { status: 400 },
     );
   }

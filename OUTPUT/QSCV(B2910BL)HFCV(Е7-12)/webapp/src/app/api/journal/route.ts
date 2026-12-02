@@ -16,14 +16,14 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body (not JSON)" }, { status: 400 });
   }
   // Структурная проверка (v1.8.0): непустой прогон и допустимый формат;
   // полный разбор полей шага — задача генератора CSV (строгие поля).
   const parsed = journalRouteSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: `Журнал: ${zodErrorText(parsed.error)}` },
+      { error: `Journal: ${zodErrorText(parsed.error)}` },
       { status: 400 },
     );
   }
@@ -46,12 +46,12 @@ export async function PATCH(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body (not JSON)" }, { status: 400 });
   }
   const parsed = journalPatchRouteSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: `Метаданные: ${zodErrorText(parsed.error)}` },
+      { error: `Metadata: ${zodErrorText(parsed.error)}` },
       { status: 400 },
     );
   }
@@ -74,12 +74,12 @@ export async function PUT(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body (not JSON)" }, { status: 400 });
   }
   const parsed = journalImportRouteSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: `Импорт: ${zodErrorText(parsed.error)}` },
+      { error: `Import: ${zodErrorText(parsed.error)}` },
       { status: 400 },
     );
   }

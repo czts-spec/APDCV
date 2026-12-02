@@ -32,5 +32,5 @@ export async function GET() {
       // пробуем следующий путь
     }
   }
-  return NextResponse.json({ error: "Скрипт не найден на сервере" }, { status: 404 });
+  return NextResponse.json({ error: "Script not found on the server" }, { status: 404 });
 }

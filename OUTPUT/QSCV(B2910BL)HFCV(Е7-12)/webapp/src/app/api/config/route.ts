@@ -16,7 +16,7 @@ export async function GET() {
     // Ошибка БД — НЕ молчаливый пустой список (v1.8.0): пустой список
     // неотличим от «конфигураций нет»; отказ базы виден (503).
     return NextResponse.json(
-      { error: `База недоступна, список конфигураций не прочитан: ${(e as Error).message}` },
+      { error: `Database unavailable, configuration list not read: ${(e as Error).message}` },
       { status: 503 },
     );
   }
@@ -27,32 +27,32 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body (not JSON)" }, { status: 400 });
   }
   // Структурная проверка (v1.8.0): config — объект с именем; сырой JSON
   // сохраняется как есть (полная доменная проверка — при загрузке в паспорт).
   const parsed = configRouteSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: `Конфигурация: ${zodErrorText(parsed.error)}` },
+      { error: `Configuration: ${zodErrorText(parsed.error)}` },
       { status: 400 },
     );
   }
   const cfgData = parsed.data.config as { name?: string } | null;
   if (!cfgData || typeof cfgData !== "object") {
-    return NextResponse.json({ error: "Требуется config (объект)" }, { status: 400 });
+    return NextResponse.json({ error: "config (object) is required" }, { status: 400 });
   }
   try {
     const row = await db.measurementConfig.create({
       data: {
-        name: typeof cfgData.name === "string" && cfgData.name ? cfgData.name : "Без названия",
+        name: typeof cfgData.name === "string" && cfgData.name ? cfgData.name : "Untitled",
         data: JSON.stringify({ config: parsed.data.config, dutLabel: parsed.data.dutLabel ?? null }),
       },
     });
     return NextResponse.json({ id: row.id });
   } catch (e) {
     return NextResponse.json(
-      { error: `Не удалось сохранить конфигурацию: ${(e as Error).message}` },
+      { error: `Failed to save the configuration: ${(e as Error).message}` },
       { status: 500 },
     );
   }

@@ -30,14 +30,14 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Некорректное тело запроса (не JSON)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body (not JSON)" }, { status: 400 });
   }
   // Структурная проверка схемы (v1.8.0): строки acquisition и опции —
   // типизированные; прежде нечисловые поля падали внутри анализа.
   const parsed = analyzeRouteSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: `Анализ: ${zodErrorText(parsed.error)}` },
+      { error: `Analysis: ${zodErrorText(parsed.error)}` },
       { status: 400 },
     );
   }
@@ -62,7 +62,7 @@ export async function POST(req: NextRequest) {
   for (const key of groupOrder) {
     const g = groups.get(key)!;
     const [run, direction, stepStr] = key.split("\u0000");
-    const label = `Прогон «${run}», ${direction}, шаг ${stepStr}`;
+    const label = `Run "${run}", ${direction}, step ${stepStr}`;
     g.sort((p, q) => p.a_s - q.a_s);
 
     const a = g.map((r) => r.a_s);
@@ -73,15 +73,15 @@ export async function POST(req: NextRequest) {
     const vBeforeSet = new Set(g.map((r) => r.v_before_V));
     const vAfterSet = new Set(g.map((r) => r.v_after_V));
     if (vBeforeSet.size !== 1 || vAfterSet.size !== 1) {
-      errors.push(`${label}: неконсистентные напряжения v_before/v_after по окнам шага`);
+      errors.push(`${label}: inconsistent v_before/v_after across step windows`);
       continue;
     }
     if (!isFinite(dv) || dv === 0) {
-      errors.push(`${label}: нулевой или нечисловой шаг напряжения`);
+      errors.push(`${label}: zero or non-numeric voltage step`);
       continue;
     }
     if (g.some((r) => !isFinite(r.i_A) || !isFinite(r.a_s) || !isFinite(r.b_s))) {
-      errors.push(`${label}: нечисловые значения тока/времени`);
+      errors.push(`${label}: non-numeric current/time values`);
       continue;
     }
 
