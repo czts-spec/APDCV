@@ -20,7 +20,8 @@ export async function GET() {
       warmupMinutes: row.warmupMinutes,
       selfCalDone: row.selfCalDone,
       selfTestDone: row.selfTestDone,
-      wiring: row.wiring,
+      // В БД — строка (Prisma); доменный тип — объединение 2w | 4w
+      wiring: row.wiring === "2w" ? "2w" : "4w",
       notes: row.notes,
     } satisfies InstrumentPassport);
   } catch {

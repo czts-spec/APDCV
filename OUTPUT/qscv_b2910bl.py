@@ -1919,7 +1919,6 @@ def execute_measurement(cfg: MeasurementConfig, dut: DutModel, seed: int = 31,
 
     def run_step(direction: str, k: int, v_prev: float, v_next: float,
                  pre_settled: bool) -> Tuple[StepResult, ModelState, Optional[str]]:
-        nonlocal state
         dv = v_next - v_prev
         v_mid = (v_prev + v_next) / 2
         end_t = (max(win_b[-1], cfg.tranDelay_s + cfg.tranTime_s) if is_proto_b
@@ -3491,7 +3490,7 @@ class LabeledNumRow:
 
 # ------------------------------ Бейджи ------------------------------
 
-def badge(parent, text: str, kind: str = "info") -> "ttk.Label":
+def badge(parent, text: str, kind: str = "info"):
     """Цветной текстовый бейдж: ok | warn | fail | info | rev."""
     from tkinter import ttk
     color = {"ok": COLOR_OK, "warn": COLOR_WARN, "fail": COLOR_FAIL,
@@ -3525,7 +3524,6 @@ class DataTable:
 
     def __init__(self, master, columns: List[Tuple[str, str, int, str]],
                  max_height: int = 16, on_select: Optional[Callable[[str], None]] = None):
-        import tkinter as tk
         from tkinter import ttk
         self.frame = ttk.Frame(master)
         cols = [c[0] for c in columns]
@@ -3596,7 +3594,6 @@ class PlotCanvas:
                                 legend=legend))
 
     def render(self) -> None:
-        import tkinter as tk
         c = self.canvas
         c.delete("all")
         w = max(c.winfo_width(), self.min_width)
@@ -5469,13 +5466,13 @@ class AnalysisTab:
 
     def _options(self) -> Optional[AnalyzeOptions]:
         vals = {}
-        for name, field in (("tailPoints", self.opt_tail), ("tailLimit_A", self.opt_ilim),
+        for name, fld in (("tailPoints", self.opt_tail), ("tailLimit_A", self.opt_ilim),
                             ("slopeLimit_A_s", self.opt_slim), ("kFactor", self.opt_k),
                             ("gapCurrentBound_A", self.opt_bound),
                             ("uCurrentCommon_A", self.opt_ucur),
                             ("uLeakCommon_A", self.opt_uleak),
                             ("uClockRel", self.opt_uclock), ("uDv_V", self.opt_udv)):
-            v = field.get()
+            v = fld.get()
             if v is None:
                 self.app.status(f"Анализ: заполните поле «{name}»", "warn")
                 return None
@@ -6064,7 +6061,7 @@ class App:
 
     def __init__(self, root):
         import tkinter as tk
-        from tkinter import ttk, messagebox
+        from tkinter import ttk
         self.root = root
         self.state = AppState()
         self.state.load()
@@ -6184,8 +6181,9 @@ class App:
 def run_gui() -> int:
     import tkinter as tk
     root = tk.Tk()
-    _app = App(root)
+    app = App(root)  # якорь lifetime: объект жив на всё время mainloop
     root.mainloop()
+    del app
     return 0
 
 

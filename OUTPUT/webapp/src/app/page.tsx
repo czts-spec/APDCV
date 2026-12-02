@@ -11,7 +11,7 @@
  * Это веб-GUI: режим симуляции физической модели DUT + генерация проверенного
  * SCPI-скрипта для реального B2910BL + офлайн-анализ imported acquisition.csv.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useTheme } from "next-themes";
 import {
   Activity,
@@ -44,6 +44,9 @@ import JournalPanel from "@/components/qscv/JournalPanel";
 import ScpiPanel from "@/components/qscv/ScpiPanel";
 import ReferencePanel from "@/components/qscv/ReferencePanel";
 
+// «Смонтировано» без setState-in-effect: серверный снапшот false, клиентский true
+const emptySubscribe = () => () => {};
+
 const TABS: { id: TabId; label: string; icon: React.ReactNode; hint: string }[] = [
   { id: "equipment", label: "Оборудование", icon: <Cable className="h-4 w-4" />, hint: "§4: паспорт прибора, подключение, self-cal" },
   { id: "passport", label: "Паспорт программы", icon: <ClipboardList className="h-4 w-4" />, hint: "§5: параметры до запуска" },
@@ -71,10 +74,9 @@ export default function Home() {
     setBusy,
   } = useQscvStore();
   const { theme, setTheme } = useTheme();
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
 
   useEffect(() => {
-    setMounted(true);
     // Загрузка паспорта прибора и списка прогонов
     api
       .getInstrument()

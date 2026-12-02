@@ -5,8 +5,10 @@
 Автономный однофайловый скрипт qscvHF_b2910bl712.py (только стандартная
 библиотека Python; pyvisa — опционально, только для реального прибора).
 
-Порт веб-приложения QSCV(B2910BL)HFCV(Е7-12) (Next.js, v1.4.0) с расширением
-диапазона ёмкостей до фемтофарад. Основания — документы docs/foundation/:
+Порт веб-приложения QSCV(B2910BL)HFCV(Е7-12) (Next.js) с расширением
+диапазона ёмкостей до фемтофарад. Текущая версия — APP_VERSION (ниже), она же
+в pyproject.toml; история версий — CHANGELOG.md (метки (vX.Y.Z) в комментариях
+кода — версия ПОЯВЛЕНИЯ возможности, не текущая версия). Основания — документы docs/foundation/:
   * quasi_static_cv_B2910BL.md — методика и SCPI-последовательность;
   * QSCV_E7_12_B2910BL_FINAL.md — методика измерений (§ указаны в коде);
   * physical_observer.py / PHYSICAL_OBSERVER.md — пассивная модель
@@ -215,7 +217,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.2.0"
 APP_TITLE = ("QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V (фемтофарады) "
              "+ ВЧ C-V (Е7-12) · панель прибора + рабочее место")
 
@@ -12172,7 +12174,6 @@ class App:
 
     def __init__(self, root):
         import tkinter as tk
-        from tkinter import ttk
         self.root = root
         self.state = AppState()
         self.state.load()

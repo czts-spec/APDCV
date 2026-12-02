@@ -64,9 +64,14 @@ export default function ResultsPanel() {
 
   const run = runs.length > 0 ? runs[Math.min(runIdx, runs.length - 1)] : null;
 
-  useEffect(() => {
+  // Смена прогона — сброс выбранного шага В РЕНДЕРЕ (паттерн React
+  // «adjusting state when props change»; setState-in-effect запрещён).
+  const runId = run?.id;
+  const [resetRunId, setResetRunId] = useState(runId);
+  if (resetRunId !== runId) {
+    setResetRunId(runId);
     setStepIdx(0);
-  }, [run?.id]);
+  }
 
   const loadRun = async (id: string) => {
     setLoadingRunId(id);
