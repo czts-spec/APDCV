@@ -401,8 +401,8 @@ export function HfResultsSection() {
                     label={{ value: "C, Ф", angle: -90, position: "insideLeft" }}
                   />
                   <Tooltip
-                    formatter={(v: number | string, n: string) => [formatFarads(Number(v), 4), n]}
-                    labelFormatter={(v: number) => `V = ${formatSci(v, 4)} В`}
+                    formatter={(v, n) => [formatFarads(Number(v), 4), String(n)]}
+                    labelFormatter={(v) => `V = ${formatSci(Number(v), 4)} В`}
                   />
                   <Legend />
                   <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />
@@ -497,8 +497,8 @@ export function HfResultsSection() {
                     label={{ value: "Gp, См", angle: -90, position: "insideLeft" }}
                   />
                   <Tooltip
-                    formatter={(v: number | string, n: string) => [formatSci(Number(v), 4), n]}
-                    labelFormatter={(v: number) => `V = ${formatSci(v, 4)} В`}
+                    formatter={(v, n) => [formatSci(Number(v), 4), String(n)]}
+                    labelFormatter={(v) => `V = ${formatSci(Number(v), 4)} В`}
                   />
                   <Legend />
                   <ReferenceLine y={0} stroke={GRAY} strokeDasharray="2 2" />

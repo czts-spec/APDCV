@@ -44,10 +44,10 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
     "no-useless-escape": "off",
   },
 }, {
-  // Вендорные сгенерированные shadcn/ui компоненты — не наш код: правило
+  // Вендорные сгенерированные shadcn/ui компоненты и хуки — не наш код: правило
   // движка React (set-state-in-effect в новых версиях плагина) не чинится
   // в вендоре; НАШ код (app/, components/qscv/) — чист по этому правилу.
-  files: ["src/components/ui/**"],
+  files: ["src/components/ui/**", "src/hooks/**"],
   rules: {
     "react-hooks/set-state-in-effect": "off",
   },

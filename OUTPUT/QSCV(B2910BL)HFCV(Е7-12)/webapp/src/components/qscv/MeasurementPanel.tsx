@@ -388,7 +388,7 @@ export default function MeasurementPanel() {
                             width={72}
                           />
                           <Tooltip
-                            formatter={(v: number | string) => [formatAmps(Number(v)), "Ī_j"]}
+                            formatter={(v) => [formatAmps(Number(v)), "Ī_j"]}
                             labelFormatter={(l) => `апертура ${l}`}
                           />
                           <Bar dataKey="i" fill="#10b981" radius={[2, 2, 0, 0]} isAnimationActive={false} />

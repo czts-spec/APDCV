@@ -101,7 +101,7 @@ function Install-NodeRuntime {
     $lts = @($idx | Where-Object { $_.lts }) | Select-Object -First 1
     if ($lts) { $ver = [string]$lts.version }
   } catch { }
-  if (-not $ver) { $ver = 'v22.14.0'; Show-Warn "не удалось определить актуальную LTS — используется $ver" }
+  if (-not $ver) { $ver = 'v26.14.0'; Show-Warn "не удалось определить актуальную LTS — используется $ver" }
 
   $arch = 'win-x64'
   if ($env:PROCESSOR_ARCHITECTURE -eq 'x86') { $arch = 'win-x86' }
