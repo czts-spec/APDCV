@@ -23,6 +23,7 @@ type AxisScale = "linear" | "log";
 export interface InteractiveChartProps {
   xBounds: [number, number]; // полная область по X (из данных) — рамка зума
   height?: string; // класс высоты контейнера, напр. "h-72"
+  fill?: boolean; // растянуть на всю высоту родителя (воркбенч: зона графика)
   allowXLog?: boolean; // переключатель лин/лог по X (только неотрицательные данные)
   allowYLog?: boolean; // переключатель лин/лог по Y
   zoomHint?: string; // подпись-подсказка к графику
@@ -40,6 +41,7 @@ const MIN_SPAN = 1e-12;
 export default function InteractiveChart({
   xBounds,
   height = "h-72",
+  fill = false,
   allowXLog = false,
   allowYLog = false,
   zoomHint,
@@ -142,7 +144,7 @@ export default function InteractiveChart({
   };
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className={cn("flex flex-col gap-1", fill && "h-full")}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <ZoomIn className="h-3.5 w-3.5" />

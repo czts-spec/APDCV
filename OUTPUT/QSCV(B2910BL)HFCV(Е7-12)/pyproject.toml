@@ -1,4 +1,4 @@
-# Метаданные автономного скрипта qscvHF_b2910bl712.py (v1.8.0; версия = APP_VERSION
+# Метаданные автономного скрипта qscvHF_b2910bl712.py (v2.0.0; версия = APP_VERSION
 # в скрипте — согласованность проверяется --self-check «версия pyproject.toml»).
 #
 # ЗАВИСИМОСТИ: только стандартная библиотека Python (проверено: numpy/scipy не
@@ -7,7 +7,7 @@
 
 [project]
 name = "qscv-hf-b2910bl-e7-12"
-version = "1.8.0"
+version = "2.0.0"
 description = "QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V (фемтофарады) + ВЧ C-V (Е7-12): автономный однофайловый скрипт (CLI + tkinter-GUI)"
 readme = "README.md"
 requires-python = ">=3.10"

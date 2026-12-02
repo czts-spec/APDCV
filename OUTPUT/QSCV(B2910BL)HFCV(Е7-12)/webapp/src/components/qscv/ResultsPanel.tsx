@@ -1,8 +1,10 @@
 "use client";
 /**
  * Панель «Результаты» — методика §8–12.
- * C–V секущих, таблица шагов, деталь шага (апертуры, флаги, фит, истина, энергия,
- * неопределённость) и карта сходимости заряда.
+ * Таблица шагов, деталь шага (апертуры, флаги, фит, истина, энергия,
+ * неопределённость), телеметрия защиты и карта сходимости заряда.
+ * Секущая C–V — главный график — в ВЕРХНЕЙ зоне воркбенча (CvChart):
+ * график над настройками (Quick I/V / KickStart).
  */
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -11,7 +13,6 @@ import {
   Bar,
   CartesianGrid,
   ComposedChart,
-  ErrorBar,
   Legend,
   Line,
   LineChart,
@@ -29,10 +30,8 @@ import { formatAmps, formatCoulombs, formatFarads, formatJoules, formatSci, form
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Separator } from "@/components/ui/separator";
-import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { FlagBadge, OkBadge, PanelHeader, directionLabel, meanExp, stopReasonText, ScrollBox } from "./shared";
 import InteractiveChart from "./InteractiveChart";
@@ -61,7 +60,6 @@ export default function ResultsPanel() {
 
   const [runIdx, setRunIdx] = useState(0);
   const [stepIdx, setStepIdx] = useState(0);
-  const [showUnusable, setShowUnusable] = useState(true);
   const [loadingRunId, setLoadingRunId] = useState<string | null>(null);
 
   const run = runs.length > 0 ? runs[Math.min(runIdx, runs.length - 1)] : null;
@@ -93,28 +91,6 @@ export default function ResultsPanel() {
   };
 
   // ============================== Данные (guarded, hooks до любого return) ==============================
-
-  const cvData = useMemo(() => {
-    if (!run) return [];
-    return [...run.cvCurve]
-      .sort((a, b) => a.vMid_V - b.vMid_V)
-      .map((p) => ({
-        v: p.vMid_V,
-        // Отчётные линии: только пригодные НЕзащитные шаги (защитные — вне
-        // отчётного участка [Vнач, Vкон], идут приглушёнными точками ниже)
-        fwd: p.direction === "forward" && p.usable && !p.isGuard ? p.cSec_F : null,
-        fwdU: p.direction === "forward" && p.usable && !p.isGuard ? p.uC_F : null,
-        rev: p.direction === "reverse" && p.usable && !p.isGuard ? p.cSec_F : null,
-        revU: p.direction === "reverse" && p.usable && !p.isGuard ? p.uC_F : null,
-        cTrue: p.cSecTrue_F,
-        fwdBad:
-          showUnusable && !p.usable && !p.isGuard && p.direction === "forward" ? p.cSec_F : null,
-        revBad:
-          showUnusable && !p.usable && !p.isGuard && p.direction === "reverse" ? p.cSec_F : null,
-        fwdGuard: showUnusable && p.isGuard && p.direction === "forward" ? p.cSec_F : null,
-        revGuard: showUnusable && p.isGuard && p.direction === "reverse" ? p.cSec_F : null,
-      }));
-  }, [run, showUnusable]);
 
   // Телеметрия детектора защиты: утечка L_k(V) и срабатывания окон
   const protectionData = useMemo(() => {
@@ -188,7 +164,7 @@ export default function ResultsPanel() {
           <CardContent className="flex flex-col items-center gap-2 py-10 text-center">
             <FolderOpen className="h-8 w-8 text-muted-foreground/50" />
             <p className="text-sm text-muted-foreground">
-              Запустите измерение на вкладке «Измерение» или загрузите сохранённый прогон.
+              Запустите измерение (▶ на панели прибора) или загрузите сохранённый прогон — кривая появится в верхней зоне.
             </p>
           </CardContent>
         </Card>
@@ -286,124 +262,8 @@ export default function ResultsPanel() {
         </CardContent>
       </Card>
 
-      {/* C–V график */}
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <CardTitle className="text-sm">Секущая C–V</CardTitle>
-              <CardDescription>
-                Секущая C_sec=ΔQ/ΔV на середине интервала; результат зависит от протокола (§3)
-              </CardDescription>
-            </div>
-            <div className="flex items-center gap-2">
-              <Label htmlFor="show-unusable" className="text-xs text-muted-foreground">
-                показать непригодные (usable=false) шаги
-              </Label>
-              <Switch
-                id="show-unusable"
-                checked={showUnusable}
-                onCheckedChange={setShowUnusable}
-                aria-label="Показать непригодные шаги"
-              />
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <InteractiveChart
-            xBounds={[
-              cvData.length ? Math.min(...cvData.map((d) => d.v)) : 0,
-              cvData.length ? Math.max(...cvData.map((d) => d.v)) : 1,
-            ]}
-            height="h-72"
-            allowYLog
-            zoomHint="перекрестие — наведение"
-          >
-            {({ xDomain, yScale }) => (
-              <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={cvData} margin={{ top: 8, right: 16, bottom: 18, left: 8 }}>
-                  <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
-                  <XAxis
-                    dataKey="v"
-                    type="number"
-                    domain={xDomain}
-                    allowDataOverflow
-                    tick={{ fontSize: 11 }}
-                    tickFormatter={(v) => formatVolts(Number(v), 2)}
-                    label={{ value: "V середина интервала, В", position: "insideBottom", offset: -10, fontSize: 11 }}
-                  />
-                  <YAxis
-                    scale={yScale}
-                    domain={yScale === "log" ? ["auto", "auto"] : undefined}
-                    allowDataOverflow={yScale === "log"}
-                    tick={{ fontSize: 11 }}
-                    tickFormatter={(v) => formatFarads(Number(v), 2)}
-                    width={76}
-                    label={{ value: "C_sec, Ф", angle: -90, position: "insideLeft", fontSize: 11 }}
-                  />
-                  <Tooltip
-                    formatter={(v, name) => [formatFarads(Number(v)), String(name)]}
-                    labelFormatter={(l) => `V = ${formatVolts(Number(l), 3)}`}
-                  />
-                  <Legend wrapperStyle={{ fontSize: 11 }} />
-                  {run.protection?.triggered && run.protection.triggerV_V !== null && (
-                    <ReferenceLine
-                      x={run.protection.triggerV_V}
-                      stroke="#d97706"
-                      strokeDasharray="5 4"
-                      label={{ value: "разворот защиты", fontSize: 10, fill: "#d97706", position: "insideTopRight" }}
-                    />
-                  )}
-                  {run.reversal && (
-                    <ReferenceLine
-                      x={run.reversal.v_V}
-                      stroke="#d97706"
-                      strokeDasharray="2 4"
-                      label={{ value: "начало ветви (защита)", fontSize: 10, fill: "#d97706", position: "insideTopLeft" }}
-                    />
-                  )}
-                  <Line
-                    name="прямой ход"
-                    dataKey="fwd"
-                    stroke={EMERALD}
-                    strokeWidth={2}
-                    dot={{ r: 3 }}
-                    connectNulls={false}
-                    isAnimationActive={false}
-                  >
-                    <ErrorBar dataKey="fwdU" direction="y" width={3} strokeWidth={1} stroke={EMERALD} />
-                  </Line>
-                  <Line
-                    name="обратный ход"
-                    dataKey="rev"
-                    stroke={ORANGE}
-                    strokeWidth={2}
-                    dot={{ r: 3 }}
-                    connectNulls={false}
-                    isAnimationActive={false}
-                  >
-                    <ErrorBar dataKey="revU" direction="y" width={3} strokeWidth={1} stroke={ORANGE} />
-                  </Line>
-                  <Line
-                    name="истина (модель)"
-                    dataKey="cTrue"
-                    stroke={GRAY}
-                    strokeWidth={1.5}
-                    strokeDasharray="6 4"
-                    dot={false}
-                    connectNulls={false}
-                    isAnimationActive={false}
-                  />
-                  <Scatter name="прямой (не годен)" dataKey="fwdBad" fill={GRAY} fillOpacity={0.55} isAnimationActive={false} />
-                  <Scatter name="обратный (не годен)" dataKey="revBad" fill={GRAY} fillOpacity={0.55} isAnimationActive={false} />
-                  <Scatter name="прямой (защитный шаг)" dataKey="fwdGuard" fill="#94a3b8" fillOpacity={0.4} isAnimationActive={false} />
-                  <Scatter name="обратный (защитный шаг)" dataKey="revGuard" fill="#94a3b8" fillOpacity={0.4} isAnimationActive={false} />
-                </ComposedChart>
-              </ResponsiveContainer>
-            )}
-          </InteractiveChart>
-        </CardContent>
-      </Card>
+      {/* Секущая C–V — в ВЕРХНЕЙ зоне воркбенча (график над настройками, CvChart);
+          здесь — детали: телеметрия защиты, таблица шагов, деталь шага, сходимость */}
 
       {/* Телеметрия защиты Е7-12 (детектор производной утечки) */}
       {run.protection && run.protection.enabled && protectionData.length > 0 && (

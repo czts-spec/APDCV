@@ -215,6 +215,8 @@ export const runRouteSchema = z.object({
   persist: z.boolean().optional(),
   seed: z.number().int().optional(),
   e712: e712ConfigSchema.nullish(),
+  /** токен прогона (клиентский uuid): /api/run/abort может отменить сохранение */
+  token: z.string().min(8).max(64).optional(),
 });
 
 export const analyzeRouteSchema = z.object({

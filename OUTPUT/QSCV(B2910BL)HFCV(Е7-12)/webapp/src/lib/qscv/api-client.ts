@@ -18,11 +18,12 @@ import type {
   VerificationResult,
 } from "./types";
 
-async function post<T>(url: string, body: unknown): Promise<T> {
+async function post<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!res.ok) {
     const text = await res.text();
@@ -53,14 +54,31 @@ export const api = {
   // Верификация (§6)
   verify: (req: VerificationRequest) => post<VerificationResult>("/api/verify", req),
 
-  // Выполнение измерения (симуляция); e712 ≠ null — совмещённый опыт QS+HF
-  runMeasurement: (body: {
-    config: MeasurementConfig;
-    dutLabel?: string;
-    persist?: boolean;
-    e712?: E712Config | null;
-    seed?: number;
-  }) => post<RunResult[]>("/api/run", body),
+  // Выполнение измерения (симуляция); e712 ≠ null — совмещённый опыт QS+HF;
+  // signal + token — «■ Стоп» (панель прибора): отменяет запрос и сохранение
+  runMeasurement: (
+    body: {
+      config: MeasurementConfig;
+      dutLabel?: string;
+      persist?: boolean;
+      e712?: E712Config | null;
+      seed?: number;
+      token?: string;
+    },
+    signal?: AbortSignal,
+  ) =>
+    post<RunResult[]>("/api/run", body, signal),
+
+  // «■ Стоп»: отметить прогон (по токену) отменённым — не сохранять в журнал
+  abortMeasurement: (token: string) =>
+    fetch("/api/run/abort", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    }).then((r) => {
+      if (!r.ok) throw new Error(`abort failed: ${r.status}`);
+      return r.json();
+    }),
 
   // Сохранённые прогоны
   listRuns: () => get<RunSummary[]>("/api/runs"),

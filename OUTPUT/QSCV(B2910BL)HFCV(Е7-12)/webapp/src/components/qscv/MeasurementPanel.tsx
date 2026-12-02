@@ -12,7 +12,6 @@ import { toast } from "sonner";
 import {
   AlertOctagon,
   Gauge,
-  Loader2,
   Pause,
   Play,
   Radio,
@@ -31,6 +30,7 @@ import {
 } from "recharts";
 import { useQscvStore } from "@/lib/store";
 import { api } from "@/lib/qscv/api-client";
+import { useMeasurementRun } from "@/lib/qscv/run-actions";
 import { formatAmps, formatCoulombs, formatSeconds, formatVolts } from "@/lib/qscv/format";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -53,11 +53,14 @@ export default function MeasurementPanel() {
   const hfEnabled = useQscvStore((s) => s.hfEnabled);
   const runs = useQscvStore((s) => s.runs);
   const setRuns = useQscvStore((s) => s.setRuns);
-  const setTab = useQscvStore((s) => s.setTab);
   const busy = useQscvStore((s) => s.busy);
   const setBusy = useQscvStore((s) => s.setBusy);
 
-  const [running, setRunning] = useState(false);
+  // Запуск — ЕДИНЫЙ контроллер (панель прибора и эта панель): кнопка «▶»
+  // вверху и кнопка здесь запускают одну и ту же последовательность;
+  // «■ Стоп» на панели прибора отменяет её.
+  const { running, run: onRun } = useMeasurementRun();
+
   const [playIdx, setPlayIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
@@ -122,41 +125,6 @@ export default function MeasurementPanel() {
     (r) => r.stopped && r.stopReason !== "PROTECTION_REVERSAL" && r.stopReason !== "PROTECTION_DUT_DAMAGED",
   );
   const busyAny = running || busy !== null;
-
-  const onRun = async () => {
-    setRunning(true);
-    setBusy("run");
-    setPlaying(false);
-    try {
-      // ВЧ опция (Е7-12) включена — совмещённый опыт QS+HF одним запуском (METHOD.pdf)
-      const result = await api.runMeasurement(
-        hfEnabled ? { config, dutLabel, e712, persist: true } : { config, dutLabel },
-      );
-      setRuns(result);
-      if (hfEnabled) {
-        const nHf = result.reduce(
-          (s, r) => s + r.steps.reduce((a, st) => a + (st.hf?.length ?? 0), 0),
-          0,
-        );
-        toast.success(
-          `Совмещённый опыт QS+HF выполнен: прогонов ${result.length}, HF-записей ${nHf} (Е7-12, CG, 1 МГц)`,
-        );
-      } else {
-        toast.success(
-          `Измерение выполнено: прогонов ${result.length}, всего шагов ${result.reduce((n, r) => n + r.steps.length, 0)}`,
-        );
-      }
-    } catch (e) {
-      toast.error(
-        hfEnabled
-          ? `Ошибка совмещённого опыта QS+HF: ${(e as Error).message}`
-          : `Ошибка измерения: ${(e as Error).message}`,
-      );
-    } finally {
-      setRunning(false);
-      setBusy(null);
-    }
-  };
 
   const onHalveStep = () => {
     const newStep = config.vStep_V / 2;
@@ -241,8 +209,8 @@ export default function MeasurementPanel() {
         <CardContent className="space-y-4">
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
             <Button size="lg" onClick={onRun} disabled={busyAny} className="min-w-56">
-              {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
-              {running ? "Выполняется…" : hfEnabled ? "Выполнить QS + HF (совмещённый опыт)" : "Запустить измерение"}
+              <Zap className="h-4 w-4" />
+              {running ? "Выполняется… (см. панель прибора)" : hfEnabled ? "Выполнить QS + HF (совмещённый опыт)" : "Запустить измерение"}
             </Button>
             <Button variant="outline" onClick={onHalveStep} disabled={busyAny || runs.length === 0}>
               Повторить с меньшим шагом (§7.3 п.4)
@@ -251,9 +219,9 @@ export default function MeasurementPanel() {
 
           {running && (
             <div className="space-y-2">
-              <Progress value={100} className="h-2 animate-pulse" />
+              <div className="h-2 animate-pulse rounded bg-amber-500/40" />
               <p className="text-xs text-muted-foreground">
-                Симуляция шагов и апертур выполняется; элементы управления заблокированы…
+                Последовательность выполняется; «■ Стоп» — на панели прибора (постоянно видна)…
               </p>
             </div>
           )}

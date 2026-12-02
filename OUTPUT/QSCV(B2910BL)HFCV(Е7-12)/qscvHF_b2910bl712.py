@@ -55,17 +55,40 @@
                                          и в программе;
   python qscvHF_b2910bl712.py --help       справка.
 
-  ИНТЕРФЕЙС — ЕДИНЫЙ ДОКУМЕНТ ОПЫТА, НЕ ВКЛАДКИ (порт page.tsx v1.4.0):
-  полотно фиксированной ширины, вертикальная прокрутка, порядок опыта
-  (оборудование → паспорт → верификация → измерение (SMU + ВЧ на одном
-  листе) → результаты → анализ → журнал → SCPI → справка), якорное
-  оглавление слева. Приборы и тип измерения — панель в секции «Измерение
-  (§7)»: конфигурации VISA B2910BL и Е7-12 РЯДОМ (у каждого — своя кнопка
-  «Подключить»; у Е7-12 — собственный ресурс UsbGpib V2 + КОП-адрес + тест
-  ЗАП), тип измерения задаётся там же (4 разновидности, таблица типов).
-  Графики интерактивные: перекрестие-отсчёт, зум колесом с привязкой
-  к курсору, панорама, сброс двойным щелчком, лин/лог оси (порт
-  InteractiveChart.tsx).
+  ИНТЕРФЕЙС — ПАНЕЛЬ ПРИБОРА + РАБОЧЕЕ МЕСТО (v2.0.0, порт рабочей
+  области веб-приложения; предшественник — единый документ опыта
+  v1.4.0): как Keysight EasyEXPERT, Quick I/V для B2900, Keithley
+  KickStart, LabVIEW-панели. Run/«■ Стоп» и индикаторы состояния
+  (СИМ|ПРИБОР, ВЫП, ВЧ Е7-12, ЗАЩИТА) — постоянно видимая панель
+  сверху; график — ВЫШЕ настроек (вертикальный сплит PanedWindow:
+  живая секущая C–V видна при изменении параметров); оглавление
+  слева переключает секции рабочего места (порядок опыта:
+  оборудование → паспорт → фемтофарады → верификация → измерение
+  (SMU + ВЧ на одном листе) → результаты → анализ → журнал → SCPI →
+  справка); 3D C_p(V,f) — модельная поверхность послойного APD
+  (reach-through) с красным срезом 1 МГц (viridis, вращение
+  перетаскиванием, зум колесом). Приборы и тип измерения — панель
+  в секции «Измерение (§7)»: конфигурации VISA B2910BL и Е7-12
+  РЯДОМ (у каждого — своя кнопка «Подключить»; у Е7-12 — собственный
+  ресурс UsbGpib V2 + КОП-адрес + тест ЗАП), тип измерения задаётся
+  там же (4 разновидности, таблица типов). Графики интерактивные:
+  перекрестие-отсчёт, зум колесом с привязкой к курсору, панорама,
+  сброс двойным щелчком, лин/лог оси (порт InteractiveChart.tsx).
+
+  ПАНЕЛЬ ПРИБОРА + РАБОЧЕЕ МЕСТО (v2.0.0):
+  * панель прибора сверху (sticky): «▶ Выполнить»/«■ Стоп», индикаторы
+    СИМ|ПРИБОР · ВЫП · ВЧ Е7-12 · ЗАЩИТА, прогресс и живые показания
+    (DUT, рампа, I_comp, протокол) — видны ВСЕГДА, любой секцией;
+  * рабочее место: верхняя зона — график (живая секущая C–V по текущим
+    прогонам либо 3D C_p(V,f)), нижняя зона — настройки активной
+    секции; секции переключает оглавление слева (та же навигация,
+    что раньше вела прокрутку документа);
+  * 3D C_p(V,f): послойная модель APD (inbox/APD_LAYER/
+    apd_layer_model.py, репозиторий czts-spec/APDCV), перенесённая
+    на чистую стандартную библиотеку; параметры УСЛОВНЫЕ
+    (иллюстративный reach-through Si APD), поверхность C_p(V,f)
+    в палитре viridis, красная линия — срез 1 МГц, таблица пригодности
+    1 МГц по смещению (δ = 1 − C_p/C_dep).
 
   РАМПА С ВЫНОСОМ (v1.4.0, защита E7-12): физически исполняемая рампа шире
   отчётного участка [V_нач, V_кон] на guardSteps шагов с каждой стороны:
@@ -192,9 +215,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
-APP_VERSION = "1.8.0"
+APP_VERSION = "2.0.0"
 APP_TITLE = ("QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V (фемтофарады) "
-             "+ ВЧ C-V (Е7-12) · единый документ опыта")
+             "+ ВЧ C-V (Е7-12) · панель прибора + рабочее место")
 
 # Коды возврата CLI (--demo/--self-check; пакетная обработка, см. README):
 EXIT_OK = 0       # прогон завершён, файлы записаны / таблицы согласованы
@@ -6815,6 +6838,235 @@ def execute_hf_zero_hw(driver: E712Driver, e712: E712Config,
     return [run]
 
 
+# ============================== Послойная модель APD (reach-through) ==============================
+# Порт inbox/APD_LAYER/apd_layer_model.py (репозиторий czts-spec/APDCV) на
+# ЧИСТУЮ СТАНДАРТНУЮ БИБЛИОТЕКУ: numpy → списки/комплексные числа Python,
+# формулы и параметры ПО УМОЛЧАНИЮ — вербатим из первоисточника.
+#
+# Модель: 1D, приближение полного обеднения, n+ сторона пренебрежимо тонкая;
+# обеднённая область = ёмкость C_dep; необеднённый стек слоёв = последова-
+# тельные RC (σ = qμN). Выход: C_dep(V) [= квазистатика без медленных ловушек],
+# C_p(V, f), G_p/ω, ωτ_eff(V) и поверхность C_p(V, f) для 3D-графика.
+#
+# ВСЕ ПАРАМЕТРЫ В APD_CONFIG_DEFAULT — УСЛОВНЫЕ (иллюстративный reach-through
+# Si APD), замените своими. Пробой НЕ моделируется (обратное смещение до 120 В).
+# Эталонные числа (apd_layer_model.csv, строки V=0.5 и V=120) зашиты в
+# apd_model_self_check() и сверяются в --self-check с допуском 1e-9 (отн.).
+
+#: Эталонные постоянные первоисточника (q, Кл; eps0, Ф/см).
+APD_Q = 1.602176634e-19
+APD_EPS0 = 8.8541878e-14
+
+
+@dataclass(frozen=True)
+class ApdLayerConfig:
+    """Один слой стека APD — от p-n перехода вглубь (строка таблицы слоёв).
+
+    N — легирование, см⁻³; d — толщина, см; mu — подвижность дырок,
+    см²/(В·с) (удельное сопротивление слоя ρ = 1/(q·mu·N))."""
+    name: str
+    N: float
+    d: float
+    mu: float
+
+
+#: КОНФИГУРАЦИЯ ПО УМОЛЧАНИЮ — ВЕРБАТИМ CONFIG из apd_layer_model.py:
+#: слои p (заряд/умножение) → π (поглощение) → p+ (подложка), площадь
+#: 100×100 мкм, eps_r = 11.7 (Si), Vbi = 0.9 В; сетка V — linspace(0.5, 120,
+#: 400) (обратное смещение, пробой не моделируется); f_meas = 1 МГц; сетка
+#: частот — logspace(1e3…1e9, 61 точка).
+APD_CONFIG_DEFAULT: Dict = dict(
+    layers=[
+        ApdLayerConfig("p (заряд/умножение)", 4e15, 5e-4, 400),
+        ApdLayerConfig("π (поглощение)", 1e13, 30e-4, 450),
+        ApdLayerConfig("p+ (подложка)", 1e19, 10e-4, 60),
+    ],
+    area_cm2=(100e-4) ** 2,   # 100×100 мкм (из λ/L в All_bridges.md)
+    eps_r=11.7, Vbi=0.9,      # В
+    V=[i * (120.0 - 0.5) / 399 + 0.5 for i in range(400)],  # linspace(0.5, 120, 400)
+    f_meas=1e6,               # частота измерения, Гц
+    f_grid=[10.0 ** (3 + 6 * i / 60) for i in range(61)],   # logspace(3, 9, 61)
+)
+
+
+def _apd_build(cfg: Dict) -> Tuple[List[float], List[float], float]:
+    """Дискретизация слоёв (порт build()): шаг dx = 5 нм, центры ячеек
+    x = (i + 0.5)·dx + x0. Возвращает (x, N, dx) — центры и легирование."""
+    dx = 5e-7  # 5 нм
+    xs: List[float] = []
+    Ns: List[float] = []
+    x0 = 0.0
+    for L in cfg["layers"]:
+        n = int(round(L.d / dx))
+        for k in range(n):
+            xs.append((k + 0.5) * dx + x0)
+            Ns.append(L.N)
+        x0 += L.d
+    return xs, Ns, dx
+
+
+def _apd_interp(xp: List[float], fp: List[float], x: float) -> float:
+    """np.interp на списках: кусочно-линейная интерполяция, значения за
+    краями диапазона ОГРАНИЧЕНЫ крайними (numpy.interp: clamped)."""
+    if x <= xp[0]:
+        return fp[0]
+    if x >= xp[-1]:
+        return fp[-1]
+    lo, hi = 0, len(xp) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if xp[mid] <= x:
+            lo = mid
+        else:
+            hi = mid
+    slope = (fp[hi] - fp[lo]) / (xp[hi] - xp[lo])
+    return slope * (x - xp[lo]) + fp[lo]
+
+
+def compute_apd_model(cfg: Optional[Dict] = None) -> Dict:
+    """Послойная модель APD (порт model()): C_dep(V), C_p(V, f_meas),
+    G_p/ω, ωτ_eff и поверхность C_p(V, f) — чистая стандартная библиотека.
+
+    V(w) = q/ε ∫₀^w x·N dx (полное обеднение до w) — накопительная сумма по
+    ячейкам; w(V) = interp(V + Vbi, Vw, x) с ограничением по краям, затем
+    clamp к полной толщине Lt; C_dep = ε·A/w. Необеднённый стек: у каждого
+    слоя остаток t_i = d_i − min(max(w − start_i, 0), d_i); слой с t ≤ 1e-9
+    пропускается; G_i = A/(ρ_i·t_i), C_i = ε·A/t_i — последовательные RC:
+    Z += 1/(G_i + i·ω·C_i), R_dc += ρ_i·t_i/A (комплексная арифметика Python).
+    На f_meas: Y = 1/(Z + 1/(i·ω·C_dep)); C_p = Im Y/ω; G_p/ω = Re Y/ω;
+    ωτ_eff = ω·R_dc·C_dep; δ = 100·(1 − C_p/C_dep).
+
+    Поверхность C_p(V, f) — ДЛЯ ФИГУРЫ: V прорежен ::8 (50 точек) × все 61
+    частота (как рисунок первоисточника); CSV-величины (V, w, C_dep, C_p,
+    G_p/ω, ωτ, δ) считаются на полной сетке 400 точек."""
+    cfg = cfg if cfg is not None else APD_CONFIG_DEFAULT
+    A = cfg["area_cm2"]
+    eps = cfg["eps_r"] * APD_EPS0
+    x, N, dx = _apd_build(cfg)
+    # V(w) = q/ε ∫ x N dx (полное обеднение до w) — накопительная сумма.
+    Vw: List[float] = []
+    s = 0.0
+    for xi, Ni in zip(x, N):
+        s += APD_Q * xi * Ni * dx
+        Vw.append(s / eps)
+    Lt = sum(L.d for L in cfg["layers"])
+    V = cfg["V"]
+    w = [min(_apd_interp(Vw, x, v + cfg["Vbi"]), Lt) for v in V]
+    Cdep = [eps * A / wi for wi in w]
+    # Необеднённый стек: начала слоёв и удельные сопротивления.
+    starts: List[float] = []
+    acc = 0.0
+    for L in cfg["layers"]:
+        starts.append(acc)
+        acc += L.d
+    rho = [1.0 / (APD_Q * L.mu * L.N) for L in cfg["layers"]]
+
+    def stack_Z(wv: float, om: float) -> Tuple[complex, float]:
+        """Последовательные RC остатков слоёв: (Z, R_dc)."""
+        Z = 0j
+        Rdc = 0.0
+        for L, st, r in zip(cfg["layers"], starts, rho):
+            t = L.d - min(max(wv - st, 0.0), L.d)
+            if t <= 1e-9:
+                continue
+            Gi = A / (r * t)
+            Ci = eps * A / t
+            Z += 1.0 / (Gi + 1j * om * Ci)
+            Rdc += r * t / A
+        return Z, Rdc
+
+    om_m = 2.0 * math.pi * cfg["f_meas"]
+    Cp_m: List[float] = []
+    Gpw_m: List[float] = []
+    wtau: List[float] = []
+    for wv, Cd in zip(w, Cdep):
+        Zn, Rdc = stack_Z(wv, om_m)
+        Y = 1.0 / (Zn + 1.0 / (1j * om_m * Cd))
+        Cp_m.append(Y.imag / om_m)
+        Gpw_m.append(Y.real / om_m)
+        wtau.append(om_m * Rdc * Cd)
+    delta = [100.0 * (1.0 - cp / cd) for cp, cd in zip(Cp_m, Cdep)]
+    # Поверхность для ФИГУРЫ (3D C_p(V,f)): V[::8] × f_grid.
+    Fg = cfg["f_grid"]
+    Cp_f: List[List[float]] = []
+    for wv, Cd in zip(w[::8], Cdep[::8]):
+        row: List[float] = []
+        for f in Fg:
+            om = 2.0 * math.pi * f
+            Zn, _rdc = stack_Z(wv, om)
+            row.append((1.0 / (Zn + 1.0 / (1j * om * Cd))).imag / om)
+        Cp_f.append(row)
+    return dict(V=V, w=w, Cdep=Cdep, Cp=Cp_m, Gpw=Gpw_m, wtau=wtau,
+                delta=delta, V_surf=V[::8], Cp_f=Cp_f, Fg=Fg,
+                x=x, N=N, A=A, eps=eps)
+
+
+#: Кэш модели по умолчанию (сетка считается один раз; GUI не «замерзает»).
+_APD_MODEL_CACHE: Optional[Dict] = None
+
+
+def get_apd_model() -> Dict:
+    """Модель APD по умолчанию с кэшем (compute_apd_model(APD_CONFIG_DEFAULT))."""
+    global _APD_MODEL_CACHE
+    if _APD_MODEL_CACHE is None:
+        _APD_MODEL_CACHE = compute_apd_model(APD_CONFIG_DEFAULT)
+    return _APD_MODEL_CACHE
+
+
+def apd_suitability_table(model: Optional[Dict] = None,
+                          probe: Sequence[float] = (1, 2, 5, 10, 20, 40, 60, 80, 100, 120)
+                          ) -> List[Tuple]:
+    """Карта пригодности 1 МГц по смещению (как __main__ эталона).
+
+    Строка на пробное напряжение: (V, w_мкм, C_dep_пФ, C_p_пФ, δ %, ωτ_eff,
+    G_p/ω_пФ, вердикт). Вердикт: «ok» при δ < 1 %, «граница» при δ < 5 %,
+    иначе «НЕ HF» — на 1 МГц C_p уже не квазистатическая C_dep (серия
+    R_нейтр·C_обедн съедает часть ёмкости)."""
+    model = model if model is not None else get_apd_model()
+    V = model["V"]
+    rows: List[Tuple] = []
+    for v in probe:
+        k = min(range(len(V)), key=lambda i: abs(V[i] - v))
+        dv = model["delta"][k]
+        verdict = "ok" if dv < 1 else ("граница" if dv < 5 else "НЕ HF")
+        rows.append((V[k], model["w"][k] * 1e4, model["Cdep"][k] * 1e12,
+                     model["Cp"][k] * 1e12, dv, model["wtau"][k],
+                     model["Gpw"][k] * 1e12, verdict))
+    return rows
+
+
+def apd_model_self_check() -> List[str]:
+    """Перенос послойной модели APD против эталонных чисел apd_layer_model.csv.
+
+    Контрольные строки — CSV первоисточника (numpy): первая (V = 0.5 В) и
+    последняя (V = 120 В; δ там ~5.7e-7 — проверка наименее благоприятного
+    случая вычитания близких чисел). Допуск 1e-9 относительный: чистая
+    стандартная библиотека против numpy-эталона."""
+    findings: List[str] = []
+    r = compute_apd_model(APD_CONFIG_DEFAULT)
+    checks = (
+        ("w, мкм", 0.5, r["w"][0] * 1e4, 0.6702568860747713),
+        ("C_dep, Ф", 0.5, r["Cdep"][0], 1.5455864671033527e-12),
+        ("C_p(1МГц), Ф", 0.5, r["Cp"][0], 1.3250407408383723e-12),
+        ("G_p/ω, Ф", 0.5, r["Gpw"][0], 5.336559812512713e-13),
+        ("δ, %", 0.5, r["delta"][0], 14.269387766982344),
+        ("ωτ_eff", 0.5, r["wtau"][0], 0.40424890996458096),
+        ("w, мкм", 120.0, r["w"][-1] * 1e4, 34.99756334367391),
+        ("C_dep, Ф", 120.0, r["Cdep"][-1], 2.9600345670558076e-14),
+        ("C_p(1МГц), Ф", 120.0, r["Cp"][-1], 2.9600345502587513e-14),
+        ("δ, %", 120.0, r["delta"][-1], 5.674614889095153e-07),
+    )
+    for name, v, fact, expect in checks:
+        if not (math.isfinite(fact) and math.isfinite(expect)):
+            findings.append(f"послойная модель APD: V = {v:g} В, {name} — "
+                            "не число (отказ, а не значение)")
+        elif abs(fact - expect) > 1e-9 * abs(expect):
+            findings.append(f"послойная модель APD: V = {v:g} В, {name} = "
+                            f"{fact!r}, эталон apd_layer_model.csv = {expect!r} "
+                            "(допуск 1e-9 отн.)")
+    return findings
+
+
 # ============================== Виджеты tkinter ==============================
 # Собственные облегчённые компоненты: числовые поля с научной записью,
 # график на Canvas (без внешних зависимостей), таблица, бейджи, диаграмма тайминга.
@@ -6827,6 +7079,7 @@ COLOR_FAIL = "#DC2626"    # красный — ошибка
 COLOR_INFO = "#52525B"    # нейтральный
 COLOR_REV = "#EA580C"     # оранжевый — обратный ход
 COLOR_TRUE = "#71717A"    # серый — истинное значение модели (офлайн)
+COLOR_HF = "#7C3AED"      # фиолетовый — ВЧ опция Е7-12 (панель прибора, v2.0.0)
 
 FONT_MONO = ("Courier New", 9)
 FONT_SMALL = ("TkDefaultFont", 9)
@@ -7243,6 +7496,12 @@ class InteractivePlotCanvas(PlotCanvas):
                    command=self._reset_view).pack(side="left", padx=2)
         super().__init__(self.wrap, x_label=x_label, y_label=y_label, title=title,
                          height=height, min_width=min_width)
+        # Полотно графика — ВНУТРИ wrap (панель инструментов сверху): без
+        # этой упаковки callers пакуют только .wrap и полотно остаётся 1×1
+        # (латентный дефект v1.8.0 — интерактивные графики секций «Результаты»
+        # и ВЧ-опции показывали только панель инструментов). v2.0.0: рама
+        # пакуется здесь, сам график виден у всех callers.
+        self.frame.pack(fill="both", expand=True)
         self.canvas.pack(fill="both", expand=True)
         # Состояние вида: домен по X, шкалы, линии-метки, перекрестие.
         self._xdom: Optional[Tuple[float, float]] = None   # текущий домен (None = данные)
@@ -7601,6 +7860,357 @@ def _tick_label(v: float) -> str:
     if 0.01 <= a < 10000:
         return f"{v:.3g}"
     return format_eng(v, "", 3).strip()
+
+
+# ------------------------------ 3D-поверхность (v2.0.0) ------------------------------
+
+#: viridis — 5 якорных цветов палитры (matplotlib), линейная интерполяция между ними.
+VIRIDIS_ANCHORS = ((0.251, 0.000, 0.647), (0.231, 0.318, 0.545),
+                   (0.130, 0.570, 0.549), (0.369, 0.788, 0.384),
+                   (0.992, 0.906, 0.145))
+
+#: Затенение Ламберта: доля фоновой освещённости и доля направленного света
+#: (источник — азимут −45°, высота 45°; нормали, отвёрнутые от света, не чернеют).
+SURFACE3D_AMBIENT = 0.42
+SURFACE3D_DIFFUSE = 0.58
+
+
+def viridis_rgb(t: float) -> Tuple[int, int, int]:
+    """Цель viridis по нормированной высоте t ∈ [0, 1]: якоря + линейная
+    интерполяция; t вне [0,1] ограничивается (выше/ниже диапазона данных нет)."""
+    t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+    pos = t * (len(VIRIDIS_ANCHORS) - 1)
+    i = min(int(pos), len(VIRIDIS_ANCHORS) - 2)
+    frac = pos - i
+    c0, c1 = VIRIDIS_ANCHORS[i], VIRIDIS_ANCHORS[i + 1]
+    return tuple(int(255 * (c0[k] + (c1[k] - c0[k]) * frac) + 0.5) for k in range(3))
+
+
+def rgb_hex(rgb: Tuple[int, int, int]) -> str:
+    """(#rrggbb) для fill/outline tk.Canvas."""
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+class Surface3DCanvas:
+    """3D-поверхность на чистом tk.Canvas (v2.0.0): C_p(V, f) — ортогональная
+    проекция с камерой «азимут −60°, высота 22.5°» (как в matplotlib),
+    палитра viridis, затенение Ламберта по нормалям граней, красная линия —
+    срез заданной частоты, стенки-подложки с сеткой делений.
+
+    Данные задаются set_surface(xs, ys, z, slice_j, slice_label): xs/ys —
+    значения осей, z[i][j] — высота (обычно логарифм, например lg C_p в пФ),
+    slice_j — индекс ys, по которому идёт красный срез. Отрисовка — алгоритм
+    художника: дальние от камеры грани рисуются раньше, ближние позже
+    (глубина = проекция точки на направление НА камеру).
+
+    Взаимодействие: перетаскивание — вращение камеры (азимут/высота),
+    колесо — зум (0.45…3, событие "break" — документ не прокручивается,
+    как у InteractivePlotCanvas), двойной щелчок — сброс вида."""
+
+    def __init__(self, master, x_label: str = "V, В", y_label: str = "lg f, Гц",
+                 z_label: str = "lg C_p, пФ", height: int = 380, min_width: int = 520,
+                 tick_x: float = 20.0, tick_y: float = 1.0, tick_z: float = 0.2):
+        import tkinter as tk
+        from tkinter import ttk
+        self.frame = ttk.Frame(master)
+        self.canvas = tk.Canvas(self.frame, height=height, bg="white",
+                                highlightthickness=1, highlightbackground="#E4E4E7")
+        self.canvas.pack(fill="both", expand=True)
+        self.x_label = x_label
+        self.y_label = y_label
+        self.z_label = z_label
+        self.min_width = min_width
+        self.tick_x = tick_x
+        self.tick_y = tick_y
+        self.tick_z = tick_z
+        # Данные поверхности: xs/ys — оси, z[i][j] — высота, slice_j — срез.
+        self.xs: List[float] = []
+        self.ys: List[float] = []
+        self.z: List[List[float]] = []
+        self.slice_j = 0
+        self.slice_label = ""
+        # Вид: камера (азимут/высота, градусы) и зум.
+        self.azim = -60.0
+        self.elev = 22.5
+        self.zoom = 1.0
+        self._drag = None
+        self.canvas.bind("<Configure>", lambda _e: self.render())
+        # Вращение перетаскиванием; двойной щелчок — сброс вида.
+        self.canvas.bind("<Button-1>", self._drag_start)
+        self.canvas.bind("<B1-Motion>", self._drag_move)
+        self.canvas.bind("<Double-Button-1>", lambda _e: self._reset_view())
+        # Зум колесом: Linux — Button-4/5, Win/mac — MouseWheel; "break" —
+        # документ не прокручивается при зуме поверхности (как у графиков).
+        self.canvas.bind("<Button-4>", lambda e: self._zoom(e, +1))
+        self.canvas.bind("<Button-5>", lambda e: self._zoom(e, -1))
+        self.canvas.bind("<MouseWheel>",
+                         lambda e: self._zoom(e, -1 if e.delta > 0 else +1))
+
+    # ------------------------------ API ------------------------------
+
+    def set_surface(self, xs: Sequence[float], ys: Sequence[float],
+                    z: Sequence[Sequence[float]], slice_j: int = 0,
+                    slice_label: str = "") -> None:
+        """Задать поверхность: xs × ys + матрица высот z[i][j] (i — по xs),
+        slice_j — индекс ys для красной линии-среза."""
+        self.xs = list(xs)
+        self.ys = list(ys)
+        self.z = [list(row) for row in z]
+        self.slice_j = slice_j if 0 <= slice_j < len(self.ys) else 0
+        self.slice_label = slice_label
+        self.render()
+
+    def _reset_view(self) -> None:
+        self.azim = -60.0
+        self.elev = 22.5
+        self.zoom = 1.0
+        self.render()
+
+    def _zoom(self, event, sign: int):
+        self.zoom = min(3.0, max(0.45, self.zoom * (1.1 if sign > 0 else 0.9)))
+        self.render()
+        return "break"
+
+    def _drag_start(self, event) -> None:
+        self._drag = (event.x, event.y, self.azim, self.elev)
+
+    def _drag_move(self, event) -> None:
+        if not self._drag:
+            return
+        x0, y0, az0, el0 = self._drag
+        self.azim = az0 + (event.x - x0) * 0.45
+        self.elev = min(85.0, max(-85.0, el0 + (event.y - y0) * 0.45))
+        self.render()
+
+    # ------------------------------ проекция ------------------------------
+
+    def _camera(self) -> Tuple[Tuple[float, float, float], ...]:
+        """Базис камеры: d (НА камеру), right, up (ортогональная проекция).
+        Направление на камеру — из азимута/высоты, как в matplotlib."""
+        az, el = math.radians(self.azim), math.radians(self.elev)
+        d = (math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el))
+        rx, ry = -d[1], d[0]
+        rn = math.hypot(rx, ry) or 1.0
+        right = (rx / rn, ry / rn, 0.0)
+        # up = d × right (z-компонента > 0 при elev > 0 — «верх кверху»).
+        up = (d[1] * right[2] - d[2] * right[1],
+              d[2] * right[0] - d[0] * right[2],
+              d[0] * right[1] - d[1] * right[0])
+        return d, right, up
+
+    @staticmethod
+    def _ticks(lo: float, hi: float, step: float) -> List[float]:
+        """Деления оси: значения lo..hi с шагом step (первое — кратно шагу)."""
+        if not (step > 0) or not (hi > lo):
+            return []
+        out: List[float] = []
+        k = math.ceil(lo / step - 1e-9)
+        top = hi + 1e-9 * step
+        while k * step <= top:
+            out.append(k * step)
+            k += 1
+        return out
+
+    # ------------------------------ рендер ------------------------------
+
+    def render(self) -> None:
+        c = self.canvas
+        c.delete("all")
+        w = max(c.winfo_width(), self.min_width)
+        h = max(c.winfo_height(), 200)
+        if not self.xs or not self.ys or not self.z:
+            c.create_text(w // 2, h // 2, text="нет данных", fill=COLOR_TRUE)
+            return
+        xs, ys, z = self.xs, self.ys, self.z
+        zflat = [v for row in z for v in row if v is not None and math.isfinite(v)]
+        if not zflat:
+            c.create_text(w // 2, h // 2, text="нет данных", fill=COLOR_TRUE)
+            return
+        xmin, xmax = min(xs), max(xs)
+        ymin, ymax = min(ys), max(ys)
+        zmin, zmax = min(zflat), max(zflat)
+        span_x = (xmax - xmin) or 1.0
+        span_y = (ymax - ymin) or 1.0
+        span_z = (zmax - zmin) or 1.0
+        # Нормировка в КУБ [−0.5, 0.5]³: каждая ось — своему размаху (как
+        # бокс matplotlib 3D), поэтому все три оси занимают весь бокс —
+        # «равные масштабы осей» на экране (по построению).
+        cxm, cym, czm = (xmin + xmax) / 2, (ymin + ymax) / 2, (zmin + zmax) / 2
+        sx, sy, sz = 1.0 / span_x, 1.0 / span_y, 1.0 / span_z
+        ex = ey = ez = 0.5
+
+        def norm(x: float, y: float, zv: float) -> Tuple[float, float, float]:
+            return ((x - cxm) * sx, (y - cym) * sy, (zv - czm) * sz)
+
+        d, right, up = self._camera()
+        scale = 0.45 * min(w, h) * self.zoom
+
+        def screen(p: Tuple[float, float, float]) -> Tuple[float, float]:
+            sx = w / 2 + scale * (p[0] * right[0] + p[1] * right[1] + p[2] * right[2])
+            sy = h / 2 - scale * (p[0] * up[0] + p[1] * up[1] + p[2] * up[2])
+            return sx, sy
+
+        def depth(p: Tuple[float, float, float]) -> float:
+            """Глубина = проекция на направление НА камеру: больше — ближе."""
+            return p[0] * d[0] + p[1] * d[1] + p[2] * d[2]
+
+        # --- Дальние грани бокса (пол + две задние стенки при elev > 0):
+        #     грань «дальняя», если её внешняя нормаль отвёрнута от камеры.
+        half = {"x": ex, "y": ey, "z": ez}
+        dmap = {"x": d[0], "y": d[1], "z": d[2]}
+        ticks = {"x": self._ticks(xmin, xmax, self.tick_x),
+                 "y": self._ticks(ymin, ymax, self.tick_y),
+                 "z": self._ticks(zmin, zmax, self.tick_z)}
+        for axis in ("x", "y", "z"):
+            if dmap[axis] == 0.0:
+                continue  # грань ребром — не видна и не нужна
+            others = [a for a in ("x", "y", "z") if a != axis]
+
+            def face_pt(fu: float, fv: float, _axis=axis, _others=others) -> Tuple[float, float, float]:
+                p = {"x": 0.0, "y": 0.0, "z": 0.0}
+                p[_axis] = -half[_axis] if dmap[_axis] > 0 else half[_axis]
+                p[_others[0]] = fu
+                p[_others[1]] = fv
+                return (p["x"], p["y"], p["z"])
+
+            corners = [face_pt(-half[others[0]], -half[others[1]]),
+                       face_pt(half[others[0]], -half[others[1]]),
+                       face_pt(half[others[0]], half[others[1]]),
+                       face_pt(-half[others[0]], half[others[1]])]
+            flat = [c_ for p in corners for c_ in screen(p)]
+            c.create_polygon(*flat, fill="#FAFAFA", outline="#D4D4D8")
+            # Сетка делений на панели.
+            for u_axis, v_axis in ((others[0], others[1]), (others[1], others[0])):
+                for t in ticks[u_axis]:
+                    p1 = face_pt(t, -half[v_axis])
+                    p2 = face_pt(t, half[v_axis])
+                    c.create_line(*screen(p1), *screen(p2), fill="#E4E4E7")
+
+        # --- Поверхность: сетка квдов, прореженная до ~50×25 (i — по xs, j — по ys).
+        nx, ny = len(xs), len(ys)
+        step_i = max(1, math.ceil((nx - 1) / 50))
+        step_j = max(1, math.ceil((ny - 1) / 25))
+        zrange = (zmax - zmin) or 1.0
+        # Источник света — азимут −45°, высота 45° (лёгкое верхнее освещение).
+        el_l = math.radians(45.0)
+        az_l = math.radians(-45.0)
+        light = (math.cos(el_l) * math.cos(az_l), math.cos(el_l) * math.sin(az_l),
+                 math.sin(el_l))
+
+        def quad_item(i0: int, i1: int, j0: int, j1: int):
+            """Квад поверхности или None: (глубина, порядок, плоские координаты,
+            цвет). Глубина — средняя по вершинам, цвет — viridis средней
+            высоты, затемнение — по нормали грани (Ламберт)."""
+            zc = (z[i0][j0], z[i0][j1], z[i1][j0], z[i1][j1])
+            if any(v is None or not math.isfinite(v) for v in zc):
+                return None
+            p00, p10 = norm(xs[i0], ys[j0], zc[0]), norm(xs[i1], ys[j0], zc[2])
+            p01, p11 = norm(xs[i0], ys[j1], zc[1]), norm(xs[i1], ys[j1], zc[3])
+            # Нормаль грани: (p1−p0) × (p3−p0).
+            ax_, ay_, az_ = p10[0] - p00[0], p10[1] - p00[1], p10[2] - p00[2]
+            bx_, by_, bz_ = p01[0] - p00[0], p01[1] - p00[1], p01[2] - p00[2]
+            nx_ = ay_ * bz_ - az_ * by_
+            ny_ = az_ * bx_ - ax_ * bz_
+            nz_ = ax_ * by_ - ay_ * bx_
+            nn = math.sqrt(nx_ * nx_ + ny_ * ny_ + nz_ * nz_) or 1.0
+            lam = max(0.0, (nx_ * light[0] + ny_ * light[1] + nz_ * light[2]) / nn)
+            shade = SURFACE3D_AMBIENT + SURFACE3D_DIFFUSE * lam
+            zm = sum(zc) / 4.0
+            rgb = viridis_rgb((zm - zmin) / zrange)
+            color = rgb_hex((min(255, int(rgb[0] * shade + 0.5)),
+                             min(255, int(rgb[1] * shade + 0.5)),
+                             min(255, int(rgb[2] * shade + 0.5))))
+            mdepth = (depth(p00) + depth(p10) + depth(p01) + depth(p11)) / 4.0
+            coords = [c_ for p in (p00, p10, p11, p01) for c_ in screen(p)]
+            return (mdepth, i0 * 61 + j0, coords, color)
+
+        items: List[Tuple] = []
+        i = 0
+        while i < nx - 1:
+            j = 0
+            while j < ny - 1:
+                q = quad_item(i, min(i + step_i, nx - 1), j, min(j + step_j, ny - 1))
+                if q is not None:
+                    items.append(q)
+                j += step_j
+            i += step_i
+
+        # --- Красный срез (по всем xs при ys[slice_j]): приподнят к камере,
+        #     сортируется вместе с квадами по средней глубине сегмента.
+        lift = 0.012
+        if 0 <= self.slice_j < ny:
+            js = self.slice_j
+            for i in range(nx - 1):
+                z_a, z_b = z[i][js], z[i + 1][js]
+                if z_a is None or z_b is None or not (math.isfinite(z_a) and math.isfinite(z_b)):
+                    continue
+                pa = norm(xs[i], ys[js], z_a)
+                pb = norm(xs[i + 1], ys[js], z_b)
+                pa = (pa[0] + lift * d[0], pa[1] + lift * d[1], pa[2] + lift * d[2])
+                pb = (pb[0] + lift * d[0], pb[1] + lift * d[1], pb[2] + lift * d[2])
+                md = (depth(pa) + depth(pb)) / 2.0
+                # Срез рисуется поверх квада той же глубины: смещение порядка.
+                items.append((md, 1e7 + i,
+                              [c_ for p in (pa, pb) for c_ in screen(p)], "#DC2626"))
+
+        # Алгоритм художника: дальние (меньшая проекция НА камеру) — раньше.
+        items.sort(key=lambda it: (it[0], it[1]))
+        for _md, _key, coords, color in items:
+            if color == "#DC2626":
+                c.create_line(*coords, fill=color, width=2)
+            else:
+                c.create_polygon(*coords, fill=color, outline="")
+
+        # --- Оси: деления вдоль дальних рёбер (X — по дальнему-y ребру пола,
+        #     Y — по дальнему-x ребру пола, Z — вертикаль в дальнем углу).
+        far = {a: (-half[a] if dmap[a] > 0 else half[a]) for a in ("x", "y", "z")}
+
+        def outward(sx: float, sy: float, dist: float) -> Tuple[float, float]:
+            """Смещение подписи от центра бокса — наружу (подписи не налезают)."""
+            vx, vy = sx - w / 2, sy - h / 2
+            n = math.hypot(vx, vy) or 1.0
+            return sx + vx / n * dist, sy + vy / n * dist
+
+        for t in ticks["x"]:
+            px, py = screen((norm(t, 0.0, zmin)[0], far["y"], norm(0, 0, zmin)[2]))
+            lx, ly = outward(px, py, 16)
+            c.create_text(lx, ly, text=_tick_label(t), fill=COLOR_INFO, font=FONT_SMALL)
+        for t in ticks["y"]:
+            px, py = screen((far["x"], norm(0.0, t, zmin)[1], norm(0, 0, zmin)[2]))
+            lx, ly = outward(px, py, 16)
+            c.create_text(lx, ly, text=_tick_label(t), fill=COLOR_INFO, font=FONT_SMALL)
+        for t in ticks["z"]:
+            px, py = screen((far["x"], far["y"], norm(0, 0, t)[2]))
+            lx, ly = outward(px, py, 16)
+            c.create_text(lx, ly, text=_tick_label(t), fill=COLOR_INFO, font=FONT_SMALL)
+        # Названия осей — у середин соответствующих рёбер.
+        for axis_name, text in (("x", self.x_label), ("y", self.y_label),
+                                ("z", self.z_label)):
+            if not text:
+                continue
+            if axis_name == "x":
+                p = (0.0, far["y"], norm(0, 0, zmin)[2])
+            elif axis_name == "y":
+                p = (far["x"], 0.0, norm(0, 0, zmin)[2])
+            else:
+                p = (far["x"], far["y"], 0.0)
+            px, py = screen(p)
+            lx, ly = outward(px, py, 30)
+            c.create_text(lx, ly, text=text, fill="#18181B", font=("", 9, "bold"))
+
+        # --- Легенда (сверху слева): красная линия — срез; цвет — высота.
+        lx, ly = 10, 8
+        c.create_rectangle(lx - 4, ly - 2, lx + 236, ly + 36,
+                           fill="#FFFFFF", outline="#D4D4D8")
+        c.create_line(lx + 6, ly + 9, lx + 30, ly + 9, fill="#DC2626", width=3)
+        c.create_text(lx + 36, ly + 9, text=self.slice_label or "срез",
+                      anchor="w", fill="#18181B", font=FONT_SMALL)
+        for k in range(8):
+            c.create_rectangle(lx + 6 + k * 15, ly + 20, lx + 6 + (k + 1) * 15, ly + 26,
+                               fill=rgb_hex(viridis_rgb(k / 7.0)), outline="")
+        c.create_text(lx + 6 + 8 * 15 + 6, ly + 23,
+                      text="цвет — высота (viridis)", anchor="w",
+                      fill="#18181B", font=FONT_SMALL)
 
 
 # ------------------------------ Диаграмма тайминга ------------------------------
@@ -9668,9 +10278,13 @@ class MeasurementTab:
                 if kind == "progress":
                     done = getattr(self, "_progress_count", 0) + 1
                     self._progress_count = done
-                    self.progress.configure(
-                        value=100 * min(done, self._total_steps) / max(1, self._total_steps))
+                    frac = 100 * min(done, self._total_steps) / max(1, self._total_steps)
+                    self.progress.configure(value=frac)
                     self.progress_label.configure(text=payload)
+                    # Панель прибора (v2.0.0): прогресс виден любой секцией.
+                    fp = getattr(self.app, "front_panel", None)
+                    if fp is not None:
+                        fp.set_progress(self.app, frac, payload)
                 elif kind == "done":
                     self._finish(payload)
                     return
@@ -9692,6 +10306,16 @@ class MeasurementTab:
         self.progress_label.configure(text=f"Готово: {n} шагов")
         self._progress_count = 0
         self.app.set_busy(False)
+        # Панель прибора: прогресс = 100 %, живой C–V — новый прогон (v2.0.0).
+        fp = getattr(self.app, "front_panel", None)
+        if fp is not None:
+            fp.set_progress(self.app, 100.0, f"Готово: {n} шагов")
+        gs = getattr(self.app, "graph_strip", None)
+        if gs is not None:
+            try:
+                gs.refresh()
+            except Exception:  # noqa: BLE001 — индикация не роняет GUI
+                pass  # виджеты уже разрушены (закрытие окна)
         # Остановки §7.3 — сбои; события защиты (разворот/вердикт) — НЕ сбои:
         # показываем отдельно (порт MeasurementPanel v1.4.0).
         protection_runs = [r for r in runs if r.stopReason in
@@ -9744,6 +10368,9 @@ class MeasurementTab:
         self.stop_button.configure(state="disabled")
         self.progress_label.configure(text="ошибка")
         self.app.set_busy(False)
+        fp = getattr(self.app, "front_panel", None)
+        if fp is not None:
+            fp.set_progress(self.app, 0.0, "ошибка")
         self.app.status(f"Ошибка измерения: {message}", "fail")
 
     # ------------------------------ воспроизведение ------------------------------
@@ -11037,13 +11664,347 @@ class AppState:
             return False
 
 
-class DocumentShell:
-    """ЕДИНЫЙ ДОКУМЕНТ ОПЫТА вместо вкладок (порт page.tsx v1.4.0).
+class FrontPanelStrip:
+    """ПАНЕЛЬ ПРИБОРА (v2.0.0) — постоянно видимая полоса НАД рабочим местом.
 
-    Полотно фиксированной ширины, вертикальная прокрутка, секции в порядке
-    опыта, якорное оглавление слева. Интерфейс совместим с ttk.Notebook:
-    сам является виджетом-контейнером (кадры секций создаются с ним как
-    master) и предоставляет метод add."""
+    Как передняя панель прибора (Keysight EasyEXPERT, Quick I/V для B2900,
+    Keithley KickStart, LabVIEW-панели): «▶ Выполнить» и «■ Стоп» — всегда
+    на экране при любой секции рабочего места; индикаторы состояния
+    (СИМ|ПРИБОР · ВЫП · ВЧ Е7-12 · ЗАЩИТА); тонкий прогресс с подписью;
+    живые показания (DUT, рампа, I_comp, протокол). Панель НЕ содержит
+    собственной логики измерения — только индикация и вызов методов секции
+    «Измерение (§7)» (MeasurementTab._start/_stop); состояние — из App."""
+
+    def __init__(self, root, app):
+        import tkinter as tk
+        from tkinter import ttk
+        self.app = app
+        self._busy = False
+        self.frame = ttk.Frame(root, padding=(12, 6, 12, 4))
+        self.frame.pack(side="top", fill="x")
+
+        # --- Строка 1: заголовок + кнопки Run/Стоп (всегда под рукой) ---
+        row1 = ttk.Frame(self.frame)
+        row1.pack(fill="x")
+        title_box = ttk.Frame(row1)
+        title_box.pack(side="left")
+        ttk.Label(title_box, text="QSCV(B2910BL)HFCV(Е7-12)",
+                  font=("", 12, "bold")).pack(side="left")
+        ttk.Label(title_box, text="   Панель прибора + рабочее место · Методика §1–14 "
+                                  "· METHOD (QS+HF)",
+                  foreground=COLOR_INFO, font=FONT_SMALL).pack(side="left")
+        btns = ttk.Frame(row1)
+        btns.pack(side="right")
+        self.run_button = ttk.Button(btns, text="▶ Выполнить", padding=(14, 6),
+                                     command=self._run)
+        self.run_button.pack(side="left")
+        self.stop_button = ttk.Button(btns, text="■ Стоп", padding=(10, 6),
+                                      command=self._stop, state="disabled")
+        self.stop_button.pack(side="left", padx=(10, 0))
+
+        # --- Строка 2: индикаторы состояния + прогресс + показания ---
+        row2 = ttk.Frame(self.frame)
+        row2.pack(fill="x", pady=(4, 0))
+        self.led_frame = ttk.Frame(row2)
+        self.led_frame.pack(side="left")
+        self.leds: Dict[str, Dict] = {}
+        for key, label in (("mode", "СИМ"), ("busy", "ВЫП"),
+                           ("hf", "ВЧ Е7-12"), ("prot", "ЗАЩИТА")):
+            self.leds[key] = self._make_led(self.led_frame, label)
+        self.progress = ttk.Progressbar(row2, length=240, mode="determinate")
+        self.progress.pack(side="left", padx=(16, 6))
+        self.progress_label = ttk.Label(row2, text="", foreground=COLOR_INFO,
+                                        font=FONT_SMALL)
+        self.progress_label.pack(side="left")
+        self.readout_var = tk.StringVar(value="")
+        ttk.Label(row2, textvariable=self.readout_var, font=FONT_MONO,
+                  foreground=COLOR_INFO).pack(side="right")
+
+    # ------------------------------ индикаторы ------------------------------
+
+    @staticmethod
+    def _make_led(parent, label: str) -> Dict:
+        """Индикатор-«светодиод»: символ ● цветом состояния + подпись."""
+        from tkinter import ttk
+        box = ttk.Frame(parent)
+        box.pack(side="left", padx=(0, 14))
+        dot = ttk.Label(box, text="●", foreground=COLOR_TRUE, font=("", 11, "bold"))
+        dot.pack(side="left")
+        cap = ttk.Label(box, text=label, foreground=COLOR_INFO, font=FONT_SMALL)
+        cap.pack(side="left", padx=(3, 0))
+        return dict(box=box, dot=dot, cap=cap)
+
+    def _set_led(self, key: str, color: str, caption: Optional[str] = None) -> None:
+        """Зажечь индикатор: цвет точки и (по желанию) подпись."""
+        led = self.leds.get(key)
+        if led is None:
+            return
+        try:
+            led["dot"].configure(foreground=color)
+            if caption is not None:
+                led["cap"].configure(text=caption)
+        except Exception:  # noqa: BLE001 — индикация не роняет панель
+            pass  # виджеты уже разрушены (закрытие окна)
+
+    # ------------------------------ состояние ------------------------------
+
+    def set_busy(self, app, busy: bool) -> None:
+        """Пуск/завершение измерения: кнопки Run/Стоп и индикатор ВЫП."""
+        self._busy = busy
+        try:
+            self.run_button.configure(state="disabled" if busy else "normal")
+            self.stop_button.configure(state="normal" if busy else "disabled")
+            if busy:
+                self._set_led("busy", COLOR_WARN)
+                self.progress.configure(value=0)
+                self.progress_label.configure(text="выполняется…")
+            else:
+                self._set_led("busy", COLOR_TRUE)
+        except Exception:  # noqa: BLE001 — индикация не роняет панель
+            pass  # виджеты уже разрушены (закрытие окна)
+        self.refresh_readouts(app)
+
+    def set_progress(self, app, fraction: float, text: str) -> None:
+        """Прогресс измерения (зеркало прогресса секции «Измерение (§7)»)."""
+        try:
+            self.progress.configure(value=max(0.0, min(100.0, fraction)))
+            self.progress_label.configure(text=text)
+        except Exception:  # noqa: BLE001 — индикация не роняет панель
+            pass  # виджеты уже разрушены (закрытие окна)
+
+    def refresh_readouts(self, app) -> None:
+        """Живые показания и индикаторы — по текущему состоянию App/паспорта."""
+        state = getattr(app, "state", None)
+        if state is None:
+            return
+        cfg = state.config
+        # СИМ|ПРИБОР: режим SMU с панели «Приборы и тип измерения» (§7).
+        mode_var = getattr(getattr(app, "measurement_tab", None), "mode_var", None)
+        if mode_var is not None and mode_var.get() == "hw":
+            self._set_led("mode", COLOR_WARN, "ПРИБОР")
+        else:
+            self._set_led("mode", COLOR_OK, "СИМ")
+        # ВЫП: выполняется измерение (amber) / покой (серый).
+        self._set_led("busy", COLOR_WARN if self._busy else COLOR_TRUE)
+        # ВЧ Е7-12: выбранный тип измерения включает ВЧ (таблица типов).
+        rule = MEASUREMENT_TYPE_TABLE.get(state.mtype)
+        self._set_led("hf", COLOR_HF if rule is not None and rule.hf else COLOR_TRUE)
+        # ЗАЩИТА: включена (зелёный) / сработала в последнем прогоне (красный).
+        prot = getattr(cfg, "protection", None)
+        if prot is not None and prot.enabled:
+            tripped = any(r.protection is not None and
+                          (r.protection.triggered or r.protection.damaged)
+                          for r in state.runs)
+            self._set_led("prot", COLOR_FAIL if tripped else COLOR_OK)
+        else:
+            self._set_led("prot", COLOR_TRUE)
+        proto = "B" if cfg.protocol == "aperture_charge" else "A"
+        try:
+            self.readout_var.set(
+                f"DUT: {state.dut_label} · V {cfg.vStart_V:g}…{cfg.vEnd_V:g} В · "
+                f"ΔV {cfg.vStep_V:g} В · I_comp {format_eng(cfg.iCompliance_A, 'А')} · "
+                f"протокол {proto}")
+        except Exception:  # noqa: BLE001 — индикация не роняет панель
+            pass  # виджеты уже разрушены (закрытие окна)
+
+    # ------------------------------ запуск ------------------------------
+
+    def _run(self) -> None:
+        """«▶ Выполнить» — запуск измерения секцией «Измерение (§7)» (§7)."""
+        if self._busy:
+            return
+        tab = getattr(self.app, "measurement_tab", None)
+        if tab is not None and hasattr(tab, "_start"):
+            tab._start()
+
+    def _stop(self) -> None:
+        """«■ Стоп» — остановка измерения (§7.3)."""
+        tab = getattr(self.app, "measurement_tab", None)
+        if tab is not None and hasattr(tab, "_stop"):
+            tab._stop()
+
+
+class GraphStrip:
+    """ВЕРХНЯЯ зона рабочего места (v2.0.0): график — НАД настройками.
+
+    Живая кривая видна ПРИ ИЗМЕНЕНИИ ПАРАМЕТРОВ (панель прибора сверху,
+    график посередине, настройки внизу — как Keysight EasyEXPERT / Quick I/V
+    для B2900 / Keithley KickStart). Две панели-вида, радиокнопки:
+
+    * «C–V (живой)» — интерактивная секущая C–V текущих прогонов
+      (InteractivePlotCanvas: прямой/обратный ход, истинное значение модели,
+      метка разворота защиты);
+    * «3D C_p(V,f)» — модельная поверхность послойного APD (reach-through,
+      порт inbox/APD_LAYER) с красным срезом 1 МГц + таблица пригодности
+      1 МГц по смещению. Модель считается один раз (кэш модуля) при первом
+      выборе вида — GUI не «замерзает»."""
+
+    def __init__(self, parent, app):
+        import tkinter as tk
+        from tkinter import ttk
+        self.app = app
+        self.frame = ttk.Frame(parent)
+        self._3d_built = False
+
+        # --- Панель инструментов: переключатели вида + подпись ---
+        bar = ttk.Frame(self.frame, padding=(6, 2))
+        bar.pack(fill="x")
+        self.mode_var = tk.StringVar(value="cv")
+        ttk.Radiobutton(bar, text="C–V (живой)", value="cv", variable=self.mode_var,
+                        command=self._mode_changed).pack(side="left")
+        ttk.Radiobutton(bar, text="3D C_p(V,f)", value="3d", variable=self.mode_var,
+                        command=self._mode_changed).pack(side="left", padx=(10, 0))
+        self.caption = ttk.Label(bar, text="", foreground=COLOR_INFO, font=FONT_SMALL)
+        self.caption.pack(side="left", padx=(12, 0))
+
+        # --- Вид «C–V (живой)»: секущая C–V текущих прогонов ---
+        self.cv_holder = ttk.Frame(self.frame)
+        self.cv_holder.pack(fill="both", expand=True)
+        self.cv_plot = InteractivePlotCanvas(
+            self.cv_holder, x_label="V середины шага, В", y_label="C_sec, Ф",
+            title="Секущая C–V (живой обзор)", allow_y_log=True,
+            zoom_hint="живая кривая — обновляется после каждого прогона")
+        self.cv_plot.wrap.pack(fill="both", expand=True)
+
+        # --- Вид «3D C_p(V,f)»: поверхность + таблица пригодности (лениво) ---
+        self.surf_holder = ttk.Frame(self.frame)
+        surf_top = ttk.Frame(self.surf_holder)
+        surf_top.pack(fill="both", expand=True)
+        self.surface = Surface3DCanvas(surf_top)
+        self.surface.frame.pack(side="left", fill="both", expand=True)
+        side = ttk.Frame(surf_top)
+        side.pack(side="left", fill="y", padx=(8, 0))
+        self.suit_table = DataTable(side, [
+            ("v", "V, В", 64, "e"),
+            ("w", "w, мкм", 70, "e"),
+            ("cdep", "C_dep, пФ", 88, "e"),
+            ("cp", "C_p(1МГц), пФ", 100, "e"),
+            ("delta", "δ, %", 72, "e"),
+            ("wtau", "ωτ_eff", 72, "e"),
+            ("gpw", "G_p/ω, пФ", 84, "e"),
+            ("verdict", "вердикт", 92, "w"),
+        ], max_height=10)
+        self.suit_table.frame.pack(fill="y")
+        wrap_label(self.surf_holder, foreground=COLOR_TRUE, text=(
+            "Послойная модель APD (reach-through): параметры условные; источник — "
+            "inbox/APD_LAYER/apd_layer_model.py (репозиторий czts-spec/APDCV). "
+            "Красная линия — срез f = 1 МГц; цвет — высота (lg C_p, пФ). "
+            "δ = 1 − C_p/C_dep: 1 МГц «видит» C_dep только при малом ωτ_eff."
+        )).pack(fill="x", pady=(2, 0))
+        self.refresh()
+
+    # ------------------------------ переключение вида ------------------------------
+
+    def _mode_changed(self) -> None:
+        self.select_mode(self.mode_var.get())
+
+    def select_mode(self, mode: str) -> None:
+        """Показать панель графика: «cv» — живая секущая C–V, «3d» — модельная
+        поверхность C_p(V,f) (радиокнопки панели инструментов)."""
+        if mode not in ("cv", "3d"):
+            mode = "cv"
+        self.mode_var.set(mode)
+        if mode == "cv":
+            self.surf_holder.pack_forget()
+            self.cv_holder.pack(fill="both", expand=True)
+            self.cv_plot.render()
+        else:
+            self.cv_holder.pack_forget()
+            self._build_3d()
+            self.surf_holder.pack(fill="both", expand=True)
+
+    def _build_3d(self) -> None:
+        """Поверхность C_p(V,f) — один раз (кэш модели модуля), при первом
+        выборе вида «3D»."""
+        if self._3d_built:
+            return
+        self._3d_built = True
+        model = get_apd_model()
+        ys = [math.log10(f) for f in model["Fg"]]
+        z = [[math.log10(v * 1e12) if v > 0 else None for v in row]
+             for row in model["Cp_f"]]
+        f_meas = APD_CONFIG_DEFAULT["f_meas"]
+        j = min(range(len(ys)), key=lambda k: abs(ys[k] - math.log10(f_meas)))
+        label = ("срез 1 МГц" if f_meas == 1e6 else f"срез {f_meas:g} Гц")
+        self.surface.set_surface(model["V_surf"], ys, z, j, label)
+        rows = apd_suitability_table(model)
+        self.suit_table.set_rows(
+            [(f"{r[0]:.1f}", f"{r[1]:.2f}", f"{r[2]:.3f}", f"{r[3]:.3f}",
+              f"{r[4]:.2f}", f"{r[5]:.3f}", f"{r[6]:.3f}", r[7]) for r in rows],
+            [("ok" if r[7] == "ok" else ("warn" if r[7] == "граница" else "fail"))
+             for r in rows])
+
+    # ------------------------------ живой обзор C–V ------------------------------
+
+    def refresh(self) -> None:
+        """Перестроить живую секущую C–V по текущим прогонам (после прогона,
+        загрузки, смены секции). Прогон — первый с пригодными точками, иначе
+        последний; линии+точки по направлениям (таблица DIRECTION_TABLE),
+        истинное значение модели (офлайн) — пунктиром, разворот защиты —
+        линией-меткой."""
+        self.cv_plot.clear()
+        runs = getattr(getattr(self.app, "state", None), "runs", [])
+        run = None
+        for r in runs:
+            if any(p.usable and not p.isGuard for p in r.cvCurve):
+                run = r
+                break
+        if run is None and runs:
+            run = runs[-1]
+        if run is not None and run.cvCurve:
+            for rule in DIRECTION_TABLE.values():
+                pts = [p for p in run.cvCurve if p.direction == rule.direction
+                       and p.usable and not p.isGuard]
+                if pts:
+                    xs = [p.vMid_V for p in pts]
+                    ys = [p.cSec_F for p in pts]
+                    self.cv_plot.add_series(f"{rule.short} ход", xs, ys,
+                                            color=rule.colorCv, style="line")
+                    self.cv_plot.add_series("", xs, ys, color=rule.colorCv,
+                                            style="scatter", legend=False)
+            tr = [p for p in run.cvCurve if p.cSecTrue_F is not None]
+            if tr:
+                self.cv_plot.add_series("истинное значение модели",
+                                        [p.vMid_V for p in tr],
+                                        [p.cSecTrue_F for p in tr],
+                                        color=COLOR_TRUE, dash=(5, 4))
+            if run.protection is not None and run.protection.triggered \
+                    and run.protection.triggerV_V is not None:
+                self.cv_plot.add_vline(run.protection.triggerV_V, color="#d97706",
+                                       label="разворот защиты")
+            self.caption.configure(
+                text=f"живой обзор: {run.label} — {len(run.steps)} шагов")
+        else:
+            self.caption.configure(
+                text="живой обзор: прогонов нет — задайте параметры и «▶ Выполнить»")
+        self.cv_plot.render()
+
+    def on_run_state(self, busy: bool, n_runs: int) -> None:
+        """Состояние прогона в подписи панели (порт page.tsx busy/runs)."""
+        if busy:
+            self.caption.configure(text="выполняется… (живой C–V обновится "
+                                       "по завершении)")
+        elif n_runs:
+            self.caption.configure(text=f"прогонов: {n_runs}")
+
+
+class DocumentShell:
+    """РАБОЧЕЕ МЕСТО вместо единого документа (v2.0.0; предшественник —
+    единый документ опыта v1.4.0, порт page.tsx).
+
+    Панель прибора — сверху (FrontPanelStrip в App, постоянна); здесь —
+    оглавление-док слева (те же кнопки-секции в порядке опыта) и ВЕРТИ-
+    КАЛЬНЫЙ СПЛИТ PanedWindow: ВЕРХНЯЯ зона — график (GraphStrip: живая
+    секущая C–V / 3D C_p(V,f)), НИЖНЯЯ — настройки АКТИВНОЙ секции
+    (прокручиваемый документ одной секции). Кнопка оглавления теперь
+    ПЕРЕКЛЮЧАЕТ секцию (как вкладка), а не прокручивает полотно; каждая
+    секция при переключении получает refresh (как смена вкладки).
+
+    Интерфейс совместим с прежним ttk.Notebook: кадры секций создаются с
+    self.content как master (табы используют getattr(notebook, "content",
+    notebook)) и регистрируются add(); install_wheel() сохранён — прокрутка
+    документа колесом (bind_all; вложенные холсты секций подменяют
+    обработчик на Enter и возвращают его здесь на Leave)."""
 
     SECTION_KEYS = ["equipment", "passport", "ff", "verification", "measurement",
                     "results", "analysis", "journal", "scpi", "reference"]
@@ -11055,9 +12016,6 @@ class DocumentShell:
         self.sections: List[Dict] = []  # {key, title, frame, button}
         self._active_key: Optional[str] = None
 
-        # Кадры секций создаются в self.content (прокручиваемое полотно):
-        # табы используют getattr(notebook, "content", notebook) как master,
-        # а сам DocumentShell — только для add() (совместимость с Notebook).
         self._host = ttk.Frame(master)
         self._host.pack(fill="both", expand=True)
 
@@ -11065,20 +12023,29 @@ class DocumentShell:
         body.pack(fill="both", expand=True)
         self.body = body
 
-        # --- Оглавление (якорная навигация, слева) ---
+        # --- Оглавление-док (слева): переключение секций рабочего места ---
         toc = ttk.Frame(body, padding=(10, 8))
         toc.pack(side="left", fill="y")
-        ttk.Label(toc, text="ДОКУМЕНТ ОПЫТА", font=FONT_SMALL,
+        ttk.Label(toc, text="РАБОЧЕЕ МЕСТО", font=FONT_SMALL,
                   foreground=COLOR_INFO).pack(anchor="w", pady=(0, 6))
         self.toc_buttons_frame = ttk.Frame(toc)
         self.toc_buttons_frame.pack(anchor="nw", fill="x")
 
-        # --- Полотно: прокручиваемый документ ---
-        wrap = ttk.Frame(body)
-        wrap.pack(side="left", fill="both", expand=True)
+        # --- Вертикальный сплит: график НАД настройками (v2.0.0) ---
+        right = ttk.Frame(body)
+        right.pack(side="left", fill="both", expand=True)
+        self.split = ttk.PanedWindow(right, orient="vertical")
+        self.split.pack(fill="both", expand=True)
+        # ВЕРХНЯЯ зона — график (вес 3): живая кривая видна при изменении
+        # параметров (EasyEXPERT/Quick I/KickStart-парадигма).
+        self.graph_strip = GraphStrip(self.split, app)
+        self.split.add(self.graph_strip.frame, weight=3)
+        # НИЖНЯЯ зона — настройки активной секции (прокручиваемый документ).
+        wrap = ttk.Frame(self.split)
+        self.split.add(wrap, weight=2)
         self.canvas = tk.Canvas(wrap, highlightthickness=0, bg="#FAFAFA")
         self.vsb = ttk.Scrollbar(wrap, orient="vertical", command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=self._scroll_notify)
+        self.canvas.configure(yscrollcommand=self.vsb.set)
         self.canvas.pack(side="left", fill="both", expand=True)
         self.vsb.pack(side="right", fill="y")
         self.content = ttk.Frame(self.canvas, padding=(14, 10))
@@ -11090,19 +12057,15 @@ class DocumentShell:
         def _canvas_configure(event) -> None:
             self.canvas.itemconfigure(self._win, width=event.width)
 
-        def _mousewheel(event) -> None:
-            first, last = self.canvas.yview()
-            if first > 0.0 or last < 1.0:
-                self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
-            return "break"
-
         self.content.bind("<Configure>", _inner_configure)
         self.canvas.bind("<Configure>", _canvas_configure)
-        # Колесо — прокрутка документа; график сам блокирует событие ("break").
+        # Колесо — прокрутка документа активной секции; график сам блокирует
+        # событие ("break").
         self.install_wheel()
 
     def _wheel_all(self, event):
-        """Прокрутка документа колесом (Win/mac: MouseWheel; Linux: Button-4/5)."""
+        """Прокрутка нижней зоны (настройки активной секции) колесом
+        (Win/mac: MouseWheel; Linux: Button-4/5)."""
         down = 1
         if getattr(event, "num", 0) == 4:
             down = -1
@@ -11126,11 +12089,13 @@ class DocumentShell:
     # ------------------------------ интерфейс Notebook ------------------------------
 
     def add(self, frame, text: str = "") -> None:
-        """Регистрирует секцию документа (вместо notebook.add)."""
+        """Регистрирует секцию рабочего места (вместо notebook.add).
+
+        Кадр НЕ упаковывается: упаковывает scroll_to (активная секция видна
+        одна; неактивные — pack_forget)."""
         from tkinter import ttk
         key = self.SECTION_KEYS[len(self.sections)] if len(self.sections) < len(self.SECTION_KEYS) \
             else f"section{len(self.sections)}"
-        frame.pack(fill="x", expand=True, pady=(0, 20))
         title = text.strip().strip("§§ ")
 
         def go(_key=key) -> None:
@@ -11143,14 +12108,17 @@ class DocumentShell:
     # ------------------------------ навигация ------------------------------
 
     def scroll_to(self, key: str) -> None:
-        """Прокрутка документа к секции (якорная навигация)."""
+        """Переключить активную секцию рабочего места (бывший якорь: та же
+        навигация по оглавлению, но вместо прокрутки — показ секции)."""
         import tkinter as tk
-        for i, sec in enumerate(self.sections):
+        for sec in self.sections:
             if sec["key"] == key:
                 try:
-                    total = max(1, self.content.winfo_height())
-                    y = sec["frame"].winfo_y()
-                    self.canvas.yview_moveto(max(0.0, (y - 8) / total))
+                    for other in self.sections:
+                        if other is not sec:
+                            other["frame"].pack_forget()
+                    sec["frame"].pack(fill="both", expand=True)
+                    self.canvas.yview_moveto(0.0)
                 except tk.TclError:
                     pass  # виджеты уже разрушены (закрытие окна)
                 self._set_active(key)
@@ -11181,30 +12149,24 @@ class DocumentShell:
                 self.app.refresh_footer()
             except tk.TclError:
                 pass  # секция в процессе разрушения (закрытие окна)
-
-    def _scroll_notify(self, first: float, last: float) -> None:
-        """Прокрутка: обновить скроллбар и подсветить секцию у верха окна."""
-        import tkinter as tk
-        self.vsb.set(first, last)
+        # Живой обзор (верхняя зона) следует за переключением секции: после
+        # прогона/загрузки кривая обязана быть свежей на любой секции.
         try:
-            canvas_top = float(first) * max(0, self.content.winfo_height())
-            best = None
-            for sec in self.sections:
-                y = sec["frame"].winfo_y()
-                if y - 40 <= canvas_top and (best is None or y >= best[1]):
-                    best = (sec["key"], y)
-            if best is not None:
-                self._set_active(best[0])
+            self.graph_strip.refresh()
         except tk.TclError:
-            pass  # геометрия ещё не посчитана / окно закрыто
+            pass  # секция в процессе разрушения (закрытие окна)
 
 
 class App:
-    """Главное окно: ЕДИНЫЙ ДОКУМЕНТ ОПЫТА (порт page.tsx v1.4.0) — не вкладки:
-    шапка с заголовком и индикатором, якорное оглавление слева, документ в
-    порядке опыта (оборудование → паспорт → фемтофарады → верификация →
-    измерение (SMU + ВЧ на одном листе) → результаты → анализ → журнал →
-    SCPI → справка), футер с текущими параметрами и строка состояния."""
+    """Главное окно: ПАНЕЛЬ ПРИБОРА + РАБОЧЕЕ МЕСТО (v2.0.0, порт рабочей
+    области веб-приложения; как Keysight EasyEXPERT, Quick I/V для B2900,
+    Keithley KickStart, LabVIEW): панель прибора сверху (Run/«■ Стоп» и
+    индикаторы СИМ|ПРИБОР · ВЫП · ВЧ Е7-12 · ЗАЩИТА — видны всегда), рабочее
+    место — оглавление-док слева, вертикальный сплит: график НАД настройками
+    (живая секущая C–V / 3D C_p(V,f)), ниже — активная секция в порядке
+    опыта (оборудование → паспорт → фемтофарады → верификация → измерение
+    (SMU + ВЧ на одном листе) → результаты → анализ → журнал → SCPI →
+    справка), футер с текущими параметрами и строка состояния."""
 
     TAB_ORDER = DocumentShell.SECTION_KEYS
 
@@ -11215,8 +12177,8 @@ class App:
         self.state = AppState()
         self.state.load()
         root.title(APP_TITLE)
-        # Полотно 1280 точек (порт page.tsx: компоновка фиксирована)
-        root.geometry("1280x860")
+        # Полотно 1280 точек (порт рабочей области: компоновка фиксирована)
+        root.geometry("1280x900")
         root.minsize(1040, 640)
 
         # Меню.
@@ -11233,20 +12195,10 @@ class App:
         menubar.add_cascade(label="Справка", menu=helpmenu)
         root.config(menu=menubar)
 
-        # Шапка документа (sticky): заголовок + индикатор режима.
-        header = ttk.Frame(root, padding=(12, 6, 12, 4))
-        header.pack(side="top", fill="x")
-        title_box = ttk.Frame(header)
-        title_box.pack(side="left")
-        ttk.Label(title_box, text="QSCV(B2910BL)HFCV(Е7-12)", font=("", 12, "bold")).pack(side="left")
-        ttk.Label(title_box, text=" — квазистатическая C–V + ВЧ C–V (Е7-12, 1 МГц)",
-                  foreground=COLOR_INFO).pack(side="left")
-        ttk.Label(title_box, text="   Единый документ опыта · Методика §1–14 · METHOD (QS+HF)",
-                  foreground=COLOR_TRUE, font=FONT_SMALL).pack(side="left", padx=8)
-        self.busy_var = tk.StringVar(value="Офлайн-режим (прибор не подключён)")
-        self.busy_label = ttk.Label(header, textvariable=self.busy_var,
-                                    foreground=COLOR_WARN, font=FONT_SMALL)
-        self.busy_label.pack(side="right")
+        # ПАНЕЛЬ ПРИБОРА (v2.0.0): заголовок + «▶ Выполнить»/«■ Стоп» +
+        # индикаторы СИМ|ПРИБОР · ВЫП · ВЧ Е7-12 · ЗАЩИТА + прогресс + живые
+        # показания — постоянно видимая полоса НАД рабочим местом.
+        self.front_panel = FrontPanelStrip(root, self)
 
         # Строка состояния (низ окна): перенос по словам — длинные сообщения
         # не обрезаются, высота растёт по заполнению.
@@ -11261,8 +12213,10 @@ class App:
                    padding=(8, 3), foreground=COLOR_INFO,
                    font=FONT_MONO).pack(side="bottom", fill="x")
 
-        # ЕДИНЫЙ ДОКУМЕНТ (не вкладки): оглавление слева + прокручиваемые секции.
+        # РАБОЧЕЕ МЕСТО (v2.0.0): оглавление-док слева + сплит «график над
+        # настройками» (создаётся ПЕРЕД секциями: GraphStrip внутри).
         self.doc = DocumentShell(root, self)
+        self.graph_strip = self.doc.graph_strip
         self.tabs: Dict[str, object] = {}
         self.equipment_tab = EquipmentTab(self.doc, self)
         self.passport_tab = PassportTab(self.doc, self)
@@ -11283,7 +12237,9 @@ class App:
             "scpi": self.scpi_tab, "analysis": self.analysis_tab,
             "journal": self.journal_tab, "reference": self.reference_tab,
         }
-        self.doc.scroll_to("equipment")
+        # Стартовая секция — «Измерение (§7)» (v2.0.0): оператор сразу видит
+        # панель прибора, живой график и параметры на одном экране.
+        self.doc.scroll_to("measurement")
         self.refresh_footer()
         root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -11300,16 +12256,18 @@ class App:
             pass  # строка состояния уже разрушена (закрытие окна)
 
     def set_busy(self, busy: bool) -> None:
-        """Индикатор режима в шапке (порт page.tsx: busy/runs; офлайн-режим)."""
-        if busy:
-            self.busy_var.set("Выполняется…")
-            self.busy_label.configure(foreground=COLOR_WARN)
-        elif self.state.runs:
-            self.busy_var.set(f"Прогонов: {len(self.state.runs)}")
-            self.busy_label.configure(foreground=COLOR_OK)
-        else:
-            self.busy_var.set("Офлайн-режим (прибор не подключён)")
-            self.busy_label.configure(foreground=COLOR_WARN)
+        """Индикация режима на панели прибора (порт page.tsx busy/runs):
+        кнопки Run/«■ Стоп», светодиод ВЫП и живые показания; подпись зоны
+        графика — «выполняется…» (кривая обновится по завершении)."""
+        fp = getattr(self, "front_panel", None)
+        if fp is not None:
+            fp.set_busy(self, busy)
+        gs = getattr(self, "graph_strip", None)
+        if gs is not None:
+            try:
+                gs.on_run_state(busy, len(self.state.runs))
+            except Exception:  # noqa: BLE001 — индикация не роняет GUI
+                pass  # виджеты уже разрушены (закрытие окна)
 
     def refresh_footer(self) -> None:
         """Футер: схема/протокол + DUT/compliance/рампа (порт page.tsx)."""
@@ -11328,6 +12286,10 @@ class App:
             f"DUT: {self.state.dut_label} · I_comp {format_eng(cfg.iCompliance_A, 'А')}"
             f" · {ramp_txt} · защита Е7-12: "
             f"{'ВКЛ' if cfg.protection is not None and cfg.protection.enabled else 'ВЫКЛ'}")
+        # Живые показания панели прибора следуют за футером (v2.0.0).
+        fp = getattr(self, "front_panel", None)
+        if fp is not None:
+            fp.refresh_readouts(self)
 
     def copy_to_clipboard(self, text: str) -> None:
         self.root.clipboard_clear()
@@ -11355,9 +12317,12 @@ class App:
             "Автономный однофайловый скрипт qscvHF_b2910bl712.py — порт веб-приложения "
             "QSCV(B2910BL)HFCV(Е7-12) с расширением диапазона ёмкостей до фемтофарад "
             "и совмещённым опытом QS+HF (METHOD.pdf).\n\n"
-            "ИНТЕРФЕЙС — ЕДИНЫЙ ДОКУМЕНТ ОПЫТА (не вкладки): порядок опыта, вертикальная "
-            "прокрутка, якорное оглавление слева; графики интерактивные (перекрестие-"
-            "отсчёт, зум колесом, панорама, лин/лог оси).\n\n"
+            "ИНТЕРФЕЙС — ПАНЕЛЬ ПРИБОРА + РАБОЧЕЕ МЕСТО (как Keysight EasyEXPERT, "
+            "Quick I/V для B2900, Keithley KickStart, LabVIEW): Run/■ Стоп и "
+            "индикаторы состояния прибора — постоянно видимая панель сверху; "
+            "график — ВЫШЕ настроек (живая кривая видна при изменении параметров); "
+            "3D C_p(V,f) — модельная поверхность послойного APD с красным срезом "
+            "1 МГц (viridis, вращение перетаскиванием).\n\n"
             "Рампа с выносом (guardSteps шагов за [V_нач, V_кон]) и защита Е7-12 (пробой "
             "DUT): детектор нелинейности I(V) по данным B2910BL, срабатывание → "
             "ОДНОКРАТНЫЙ РАЗВОРОТ РАМПЫ, не блокировка; не успокаивается на обратном "
@@ -11601,6 +12566,8 @@ def run_self_checks(deep: bool = False) -> int:
          lambda: branch_plan_self_check(default_plan)),
         ("эталонный офлайн-прогон (движок vs контрольные числа)",
          golden_demo_self_check),
+        ("послойная модель APD (порт apd_layer_model.py, чистая стандартная "
+         "библиотека)", apd_model_self_check),
         ("версия pyproject.toml (согласованность с APP_VERSION)",
          pyproject_version_self_check),
     ]
@@ -11847,10 +12814,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         prog="qscvHF_b2910bl712",
         description="QSCV(B2910BL)HFCV(Е7-12) — квазистатическая C-V + ВЧ C-V (Е7-12) "
                     "(GUI / офлайн-демо). Автономный скрипт: стандартная библиотека Python; "
-                    "pyvisa — опционально для реального прибора. Интерфейс — ЕДИНЫЙ "
-                    "ДОКУМЕНТ ОПЫТА (не вкладки); тип измерения — 4 разновидности на двух "
-                    "приборах (таблица MEASUREMENT_TYPE_TABLE), конфигурации VISA обоих "
-                    "приборов — РЯДОМ на панели «Приборы и тип измерения» в секции "
+                    "pyvisa — опционально для реального прибора. Интерфейс — ПАНЕЛЬ ПРИБОРА + "
+                    "РАБОЧЕЕ МЕСТО (Run/«■ Стоп» и индикаторы состояния — постоянно видимая "
+                    "панель сверху; график — над настройками); тип измерения — 4 разновидности "
+                    "на двух приборах (таблица MEASUREMENT_TYPE_TABLE), конфигурации VISA "
+                    "обоих приборов — РЯДОМ на панели «Приборы и тип измерения» в секции "
                     "«Измерение (§7)». Рампа с выносом и защита Е7-12 (детектор "
                     "производной утечки → однократный разворот рампы).")
     parser.add_argument("--demo", metavar="DIR", nargs="?", const="qscv_demo",

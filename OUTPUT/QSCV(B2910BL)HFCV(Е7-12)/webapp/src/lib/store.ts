@@ -76,7 +76,7 @@ interface QscvState {
 }
 
 export const useQscvStore = create<QscvState>((set) => ({
-  activeTab: "equipment",
+  activeTab: "measurement", // воркбенч: активная панель НИЖНЕЙ зоны (график — над ней)
   instrument: DEFAULT_INSTRUMENT,
   config: DEFAULT_CONFIG,
   dutLabel: "demo_qscv",

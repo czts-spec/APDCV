@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { executeMeasurement } from "@/lib/qscv/engine";
+import { isAborted } from "@/lib/qscv/abortRegistry";
 import { DUT_PRESETS, type E712Config, type MeasurementConfig } from "@/lib/qscv/types";
 import { runRouteSchema, zodErrorText } from "@/lib/qscv/apiSchemas";
 
@@ -29,6 +30,7 @@ export async function POST(req: NextRequest) {
   const persist = parsed.data.persist !== false;
   const seed = parsed.data.seed ?? 31;
   const e712 = (parsed.data.e712 ?? null) as E712Config | null; // совмещённый опыт QS+HF (Е7-12)
+  const token = parsed.data.token ?? null; // «■ Стоп» (панель прибора): отмена сохранения
 
   let runs;
   try {
@@ -38,7 +40,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: (e as Error).message }, { status: 400 });
   }
 
-  if (persist) {
+  // «■ Стоп» успел раньше завершения — прогон НЕ сохраняется в журнал (§13)
+  if (persist && !isAborted(token)) {
     try {
       for (const run of runs) {
         await db.run.create({
