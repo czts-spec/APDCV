@@ -1,0 +1,30 @@
+name: wiki
+on:
+  push:
+    branches: [main]
+    paths: ['**.md', '.wikiignore', 'tools/wiki_sync.py', '.github/workflows/wiki.yml']
+  workflow_dispatch:
+concurrency: wiki
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: build wiki pages
+        run: python3 tools/wiki_sync.py wiki
+      - name: wiki repo exists? (it appears only after the first page is created in the web UI)
+        id: probe
+        run: |
+          if git ls-remote "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.wiki.git" >/dev/null 2>&1; then echo "ok=1" >> "$GITHUB_OUTPUT"; else echo "ok=0" >> "$GITHUB_OUTPUT"; echo "::warning::Wiki is not initialised: open the repository /wiki tab and press 'Create the first page' once."; fi
+      - name: push to wiki
+        if: steps.probe.outputs.ok == '1'
+        run: |
+          git clone "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.wiki.git" /tmp/wikirepo
+          cd /tmp/wikirepo && git rm -rq . 2>/dev/null || true
+          cp -r "$GITHUB_WORKSPACE"/wiki/. .
+          git config user.name github-actions && git config user.email actions@github.com
+          git add -A
+          git commit -m "wiki: sync from $GITHUB_SHA" || echo "no changes"
+          git push
